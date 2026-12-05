@@ -45,6 +45,10 @@ type Result struct {
 	Inventory *inventory.Inventory
 	// Posture holds settings checks (when --posture is used).
 	Posture []posture.Check
+	// SARIFIncludeSuppressed adds suppressed findings to SARIF output as
+	// results carrying a `suppressions` entry. Off by default: GitHub code
+	// scanning ignores SARIF suppressions and would open alerts for them.
+	SARIFIncludeSuppressed bool
 }
 
 // Suppressed counts suppressed findings.
@@ -353,14 +357,18 @@ type sarifLocation struct {
 }
 
 // WriteSARIF renders SARIF 2.1.0 for GitHub code scanning. Visible findings
-// become results; suppressed findings are included with a suppression so
-// code scanning records them as dismissed rather than losing them.
+// become results. Suppressed findings are left out unless
+// r.SARIFIncludeSuppressed is set, in which case they carry a SARIF
+// `suppressions` entry: GitHub code scanning does not read that property,
+// so including them there would open alerts for accepted risks.
 func WriteSARIF(w io.Writer, r *Result) error {
 	var fs []findings.Finding
 	fs = append(fs, r.Visible...)
-	for _, f := range r.All {
-		if f.Suppressed {
-			fs = append(fs, f)
+	if r.SARIFIncludeSuppressed {
+		for _, f := range r.All {
+			if f.Suppressed {
+				fs = append(fs, f)
+			}
 		}
 	}
 

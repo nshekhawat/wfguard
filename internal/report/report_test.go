@@ -38,9 +38,31 @@ func TestCounts(t *testing.T) {
 	}
 }
 
-func TestSARIF(t *testing.T) {
+func TestSARIFOmitsSuppressedByDefault(t *testing.T) {
 	var b bytes.Buffer
 	if err := WriteSARIF(&b, sample()); err != nil {
+		t.Fatal(err)
+	}
+	var log struct {
+		Runs []struct {
+			Results []struct {
+				RuleID string `json:"ruleId"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &log); err != nil {
+		t.Fatal(err)
+	}
+	if rs := log.Runs[0].Results; len(rs) != 1 || rs[0].RuleID != "untrusted-checkout" {
+		t.Fatalf("suppressed finding leaked into default SARIF: %+v", rs)
+	}
+}
+
+func TestSARIF(t *testing.T) {
+	var b bytes.Buffer
+	r := sample()
+	r.SARIFIncludeSuppressed = true
+	if err := WriteSARIF(&b, r); err != nil {
 		t.Fatal(err)
 	}
 	var log struct {

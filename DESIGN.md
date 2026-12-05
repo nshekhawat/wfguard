@@ -76,7 +76,7 @@ wfguard walks the `yaml.v3` node tree directly instead of unmarshalling into str
 
 ### 3.3 Findings and fingerprints
 
-The fingerprint is `sha256(rule | repo | file | job | step name or id | normalised evidence | discriminator)`. It deliberately excludes line numbers and step positions, so baselines and SARIF `partialFingerprints` (`wfguardFingerprint/v1`) still match after unrelated edits, including inserting a step above. When two findings would otherwise be identical (two copies of the same unnamed step), the second and later ones get an occurrence suffix. The `Discriminator` separates several findings of the same rule on one line, such as two injected expressions. The accumulator keeps the most severe finding for each fingerprint.
+The fingerprint is `sha256(rule | repo | file | job | step name or id | normalised evidence | discriminator)`. It deliberately excludes line numbers and step positions, so baselines and SARIF `partialFingerprints` (`wfguardFingerprint/v1`) still match after unrelated edits. GitHub code scanning tracks alerts with its own `primaryLocationLineHash` instead, which `upload-sarif` computes from the source, including inserting a step above. When two findings would otherwise be identical (two copies of the same unnamed step), the second and later ones get an occurrence suffix. The `Discriminator` separates several findings of the same rule on one line, such as two injected expressions. The accumulator keeps the most severe finding for each fingerprint.
 
 Each finding has a **confidence** level as well as a severity. Defaults are `--min-severity high` and `--min-confidence medium`, so first-run output stays short and actionable. Wider audits lower these thresholds.
 
@@ -101,7 +101,7 @@ The LLM fixer, when used, must pass the same checks and also remove at least one
 
 ### 3.6 Suppression order
 
-The order is: config `rules.<id>.disabled`, then the engine's severity remap, then config `ignore` entries (which need a reason, can carry an `until` expiry, and match by path glob), then inline `# wfguard: ignore[rule-ids] reason` (named rules only, no `*`; local scans only: remote and organisation scans do not honour comments in the scanned repository), then the baseline. Suppressed findings stay in JSON and SARIF, marked as suppressed. Warnings are raised for ignores without a reason, inline wildcards, expired ignores, unused inline ignores, and stale baseline entries. With no `--config`, remote and organisation scans load no policy at all, not even from the working directory.
+The order is: config `rules.<id>.disabled`, then the engine's severity remap, then config `ignore` entries (which need a reason, can carry an `until` expiry, and match by path glob), then inline `# wfguard: ignore[rule-ids] reason` (named rules only, no `*`; local scans only: remote and organisation scans do not honour comments in the scanned repository), then the baseline. Suppressed findings stay in the JSON report. They are left out of SARIF by default, because GitHub code scanning ignores SARIF `suppressions` and would open alerts for accepted risks; leaving them out lets the alert close on the next upload. `--sarif-include-suppressed` emits them with a `suppressions` entry for consumers that honour it. Warnings are raised for ignores without a reason, inline wildcards, expired ignores, unused inline ignores, and stale baseline entries. With no `--config`, remote and organisation scans load no policy at all, not even from the working directory.
 
 ## 4. Data sources
 

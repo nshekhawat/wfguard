@@ -73,14 +73,14 @@ jobs:
       contents: read
       security-events: write # only needed to upload SARIF
     steps:
-      - uses: actions/checkout@<sha> # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: nshekhawat/wfguard@<sha> # v2.0.0
+      - uses: nshekhawat/wfguard@ea28dfdb027324dd5144cc1c79095f311f6c8021 # v2.0.1
         with:
           sarif: wfguard.sarif
       - if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: github/codeql-action/upload-sarif@<sha> # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: wfguard.sarif
           category: wfguard
@@ -88,12 +88,29 @@ jobs:
 
 The action downloads the release binary, checks its checksum and that its build provenance was signed by this repository's release workflow for that tag, and runs the scan. The version it installs is fixed in `action.yml`, so pinning the action to a commit SHA also pins the binary. Findings are emitted as annotations on the pull request diff. Inputs: `path`, `version`, `min-severity`, `fail-on`, `sarif`, `args` and `token`.
 
+With Dependabot enabled for `github-actions`, it updates these SHAs and their version comments together.
+
+### Code scanning alerts
+
+GitHub code scanning only knows about findings that appear in the SARIF file, and it does not read SARIF's `suppressions` property. wfguard therefore leaves suppressed findings out of SARIF. When you ignore a finding in `.wfguard.yml` or with an inline comment, the next upload from the same branch and category no longer contains it, and GitHub closes the alert. That is the same thing that happens when you fix it. Pass `--sarif-include-suppressed` only for SARIF consumers that do honour suppressions.
+
+To handle an alert:
+
+1. **Fix it.** Most alerts include a `Fix:` line, and `wfguard fix` can apply many fixes for you. For example, `missing-lockfile` is fixed by committing a workflow lockfile:
+   ```sh
+   gh extension install github/gh-actions-lock
+   gh actions-lock                 # writes .github/workflows/actions.lock; review the diff
+   gh actions-lock --verify        # add this to CI to keep the lockfile in sync
+   ```
+2. **Accept it in policy.** Add an `ignore` entry with a reason and an `until` date to `.wfguard.yml` (see [Policy and suppressions](#policy-and-suppressions)). The decision is then reviewed in a pull request, it expires on schedule, and the alert closes on the next scan.
+3. **Dismiss it in GitHub.** Use "won't fix" or "false positive" on the alert page. This decision lives only in GitHub, so local and CLI runs keep reporting the finding.
+
 ### pre-commit
 
 ```yaml
 repos:
   - repo: https://github.com/nshekhawat/wfguard
-    rev: v2.0.0
+    rev: v2.0.1
     hooks:
       - id: wfguard
 ```
@@ -159,7 +176,7 @@ To suppress one finding inline, add a comment on the line or the line above it. 
 - run: echo "${{ github.event.issue.title }}"  # wfguard: ignore[expression-injection] output is only logged
 ```
 
-Inline ignores must name the rules; `ignore[*]` is rejected. wfguard warns about inline ignores that have no reason, use `*`, or never match a finding. Suppressed findings still appear in SARIF, marked as suppressions.
+Inline ignores must name the rules; `ignore[*]` is rejected. wfguard warns about inline ignores that have no reason, use `*`, or never match a finding. Suppressed findings are listed in the JSON report but left out of SARIF; see [Code scanning alerts](#code-scanning-alerts).
 
 **Baselines** let you adopt wfguard on an existing codebase without fixing everything on day one:
 
@@ -203,7 +220,7 @@ Remote and organisation scans use only the policy passed with `--config`; withou
 | `terminal` | Readable colour output (the default on a TTY) |
 | `markdown` | PR comments and job summaries |
 | `json` | Stable `wfguard/report/v1` schema for pipelines and dashboards |
-| `sarif` | GitHub code scanning and other SARIF consumers (with stable `partialFingerprints`) |
+| `sarif` | GitHub code scanning and other SARIF consumers. Suppressed findings are omitted unless you pass `--sarif-include-suppressed` |
 | `html` | A single self-contained file with filters, inventory and posture |
 | `github` | Workflow-command annotations for pull request diffs |
 

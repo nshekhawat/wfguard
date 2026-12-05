@@ -30,18 +30,19 @@ import (
 
 // scanFlags groups everything `scan` binds.
 type scanFlags struct {
-	format        string
-	output        string
-	configPath    string
-	minSeverity   string
-	minConfidence string
-	failOn        string
-	baseline      string
-	writeBaseline string
-	only          string
-	disable       string
-	trustedOrgs   string
-	compromisedDB string
+	format          string
+	output          string
+	configPath      string
+	minSeverity     string
+	minConfidence   string
+	failOn          string
+	baseline        string
+	writeBaseline   string
+	sarifSuppressed bool
+	only            string
+	disable         string
+	trustedOrgs     string
+	compromisedDB   string
 
 	onlineMode bool
 	offline    bool
@@ -85,6 +86,7 @@ func newScanCmd() *cobra.Command {
 	fl.StringVar(&f.minConfidence, "min-confidence", "", "report findings at or above: high|medium|low (default medium)")
 	fl.StringVar(&f.failOn, "fail-on", "", "exit 1 when a reported finding is at or above this severity, or 'none' (default: --min-severity)")
 	fl.StringVar(&f.baseline, "baseline", "", "suppress findings recorded in this baseline file (report only new ones)")
+	fl.BoolVar(&f.sarifSuppressed, "sarif-include-suppressed", false, "include suppressed findings in SARIF, marked with `suppressions` (GitHub code scanning ignores that property and would open alerts for them)")
 	fl.StringVar(&f.writeBaseline, "write-baseline", "", "write all current findings to this baseline file and exit 0")
 	fl.StringVar(&f.only, "rules", "", "comma-separated rule IDs to run (default: all)")
 	fl.StringVar(&f.disable, "disable", "", "comma-separated rule IDs to skip")
@@ -324,6 +326,8 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 		Warnings:      dedupe(warnings),
 		Inventory:     inv.Build(),
 		Posture:       postureChecks,
+
+		SARIFIncludeSuppressed: f.sarifSuppressed,
 	}
 	if failOn != "" {
 		for _, x := range visible {
