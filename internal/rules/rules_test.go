@@ -623,6 +623,10 @@ jobs:
     runs-on: [self-hosted]
     steps: [{run: echo}]
 `}, want: 0},
+		{name: "negated ne gate not trusted", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    if: ${{ !(github.event_name != 'pull_request') }}\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.High},
+		{name: "negated eq gate not trusted", files: map[string]string{wf: "on: pull_request_target\njobs:\n  a:\n    if: ${{ !(github.event_name == 'pull_request') }}\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.High},
+		{name: "negated ref gate not trusted", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    if: ${{ !(github.ref == 'refs/heads/main') }}\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.High},
+		{name: "non-literal event not trusted", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    if: ${{ github.event_name == inputs.event }}\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.High},
 		{name: "or gate not trusted", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    if: ${{ github.event_name != 'pull_request' || github.actor == 'x' }}\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.Medium, msg: "triggers on pull_request"},
 		{name: "callee self-hosted via pr caller", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    uses: ./.github/workflows/callee.yml\n", ".github/workflows/callee.yml": "on: workflow_call\njobs:\n  b:\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.High, msg: "reachable"},
 		{name: "dispatch caller fine", files: map[string]string{wf: "on: workflow_dispatch\njobs:\n  a:\n    uses: ./.github/workflows/callee.yml\n", ".github/workflows/callee.yml": "on: workflow_call\njobs:\n  b:\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 0},

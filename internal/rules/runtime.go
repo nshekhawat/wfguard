@@ -116,10 +116,11 @@ func untrustedReach(cg map[string][]callSite, wf *workflow.Workflow, j *workflow
 }
 
 // excludesEvent reports whether the job's `if:` condition keeps `event` from
-// reaching the job. Conditions containing `||` are not analyzed (conservative).
+// reaching the job. Conditions containing `||` or a negation (`!` other than
+// `!=`) are not analyzed (conservative).
 func excludesEvent(cond, event string) bool {
 	s := workflow.Normalize(cond)
-	if s == "" || strings.Contains(s, "||") {
+	if s == "" || strings.Contains(s, "||") || negationRe.MatchString(s) {
 		return false
 	}
 	for _, m := range eventNeRe.FindAllStringSubmatch(s, -1) {
@@ -144,9 +145,10 @@ func excludesEvent(cond, event string) bool {
 }
 
 var (
-	eventNeRe = regexp.MustCompile(`github\.event_name\s*!=\s*['"]?([a-z_]+)`)
-	eventEqRe = regexp.MustCompile(`github\.event_name\s*==\s*['"]?([a-z_]+)`)
-	refEqRe   = regexp.MustCompile(`github\.ref\s*==\s*['"]?refs/heads/`)
+	eventNeRe  = regexp.MustCompile(`github\.event_name\s*!=\s*['"]([a-z_]+)['"]`)
+	eventEqRe  = regexp.MustCompile(`github\.event_name\s*==\s*['"]([a-z_]+)['"]`)
+	refEqRe    = regexp.MustCompile(`github\.ref\s*==\s*['"]refs/heads/`)
+	negationRe = regexp.MustCompile(`!([^=]|$)`)
 )
 
 func selfHostedLabel(labels, extra []string) string {
