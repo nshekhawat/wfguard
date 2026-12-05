@@ -18,7 +18,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/google/go-github/v66/github"
+	"github.com/google/go-github/v93/github"
 
 	"github.com/nshekhawat/wfguard/v2/internal/advisory"
 	"github.com/nshekhawat/wfguard/v2/internal/rules"
@@ -35,16 +35,16 @@ type Client struct {
 
 // New returns a Client. token may be empty (anonymous, 60 req/h).
 func New(token, baseURL string) (*Client, error) {
-	gh := github.NewClient(nil)
+	opts := []github.ClientOptionsFunc{github.WithUserAgent("wfguard")}
 	if token != "" {
-		gh = gh.WithAuthToken(token)
+		opts = append(opts, github.WithAuthToken(token))
 	}
 	if baseURL != "" { // GitHub Enterprise Server: https://ghe.example.com/api/v3/
-		var err error
-		gh, err = gh.WithEnterpriseURLs(baseURL, baseURL)
-		if err != nil {
-			return nil, err
-		}
+		opts = append(opts, github.WithEnterpriseURLs(baseURL, baseURL))
+	}
+	gh, err := github.NewClient(opts...)
+	if err != nil {
+		return nil, err
 	}
 	return &Client{GH: gh, memo: map[string]any{}, locks: map[string]*sync.Mutex{}}, nil
 }
@@ -84,11 +84,11 @@ func memoize[T any](c *Client, key string, fn func() (T, error)) (T, error) {
 
 // getJSON performs a GET against the REST API.
 func (c *Client) getJSON(ctx context.Context, path string, v any) (*github.Response, error) {
-	req, err := c.GH.NewRequest(http.MethodGet, path, nil)
+	req, err := c.GH.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-	return c.GH.Do(ctx, req, v)
+	return c.GH.Do(req, v)
 }
 
 func isNotFound(resp *github.Response, err error) bool {

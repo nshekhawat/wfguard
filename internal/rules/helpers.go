@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/nshekhawat/wfguard/v2/internal/findings"
-	"github.com/nshekhawat/wfguard/v2/internal/resolver"
 	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
@@ -22,7 +21,27 @@ func (c *Context) trusted(uses string) bool {
 	if c.Repo != nil && c.Repo.Owner != "" && strings.EqualFold(owner, c.Repo.Owner) {
 		return true
 	}
-	return resolver.IsTrustedOrg(owner, c.Opts.TrustedOrgs)
+	if IsWellKnownOrg(owner) {
+		return true
+	}
+	for _, o := range c.Opts.TrustedOrgs {
+		if strings.EqualFold(strings.TrimSpace(o), owner) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsWellKnownOrg reports whether owner is one of the large, security-staffed
+// publishers whose tag-pinned actions are reported at low severity. Keep the
+// list short: it lowers severity, it never hides compromise or injection.
+func IsWellKnownOrg(owner string) bool {
+	switch strings.ToLower(strings.TrimSpace(owner)) {
+	case "actions", "github", "docker", "aws-actions", "azure", "google-github-actions",
+		"hashicorp", "cloudflare", "microsoft":
+		return true
+	}
+	return false
 }
 
 // ---- trigger-based severity -----------------------------------------------

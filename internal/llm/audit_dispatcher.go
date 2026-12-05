@@ -10,9 +10,15 @@ import (
 
 	"github.com/nshekhawat/wfguard/v2/internal/advisory"
 	"github.com/nshekhawat/wfguard/v2/internal/findings"
-	"github.com/nshekhawat/wfguard/v2/internal/resolver"
+	"github.com/nshekhawat/wfguard/v2/internal/online"
 	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
+
+// ActionSourcer fetches the published source of a remote action;
+// *online.Client implements it.
+type ActionSourcer interface {
+	ActionSource(ctx context.Context, uses string) (*online.ActionSource, error)
+}
 
 // AuditDispatcher backs the agent tools with concrete Go functions.
 //
@@ -25,8 +31,8 @@ type AuditDispatcher struct {
 	// the basename.
 	Workflows map[string]*workflow.Workflow
 
-	// Resolver fetches action source + metadata.
-	Resolver resolver.Resolver
+	// Actions fetches a remote action's source and metadata (optional).
+	Actions ActionSourcer
 
 	// Advisories looks up GHSA advisories for "owner/repo" (optional).
 	Advisories func(ctx context.Context, repo string) ([]advisory.Advisory, error)
@@ -115,18 +121,19 @@ func (d *AuditDispatcher) getActionSource(ctx context.Context, args map[string]a
 	if err != nil {
 		return nil, err
 	}
-	if d.Resolver == nil {
-		return nil, fmt.Errorf("resolver not configured; cannot fetch action source")
+	if d.Actions == nil {
+		return nil, fmt.Errorf("GitHub access not configured (offline); cannot fetch action source")
 	}
-	a, err := d.Resolver.Resolve(ctx, uses)
+	a, err := d.Actions.ActionSource(ctx, uses)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
-		"uses":         a.Raw,
-		"owner":        a.Owner,
+		"uses":         a.Uses,
 		"repo":         a.Repo,
+		"path":         a.Path,
 		"sha":          a.SHA,
+		"using":        a.Using,
 		"action_yaml":  truncate(a.ActionYAML, 16_000),
 		"entry_script": truncate(a.EntryScript, 32_000),
 	}, nil
@@ -139,22 +146,21 @@ func (d *AuditDispatcher) resolveReference(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, err
 	}
-	if d.Resolver == nil {
-		return nil, fmt.Errorf("resolver not configured")
+	if d.Actions == nil {
+		return nil, fmt.Errorf("GitHub access not configured (offline); cannot resolve references")
 	}
-	a, err := d.Resolver.Resolve(ctx, uses)
+	a, err := d.Actions.ActionSource(ctx, uses)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
-		"raw":                a.Raw,
-		"owner":              a.Owner,
-		"repo":               a.Repo,
-		"ref":                a.Ref,
-		"sha":                a.SHA,
-		"pinned_to_sha":      a.PinnedToSHA,
-		"latest_release":     a.LatestRelease,
-		"publisher_verified": a.PublisherVerified,
+		"uses":           a.Uses,
+		"repo":           a.Repo,
+		"ref":            a.Ref,
+		"sha":            a.SHA,
+		"pinned_to_sha":  a.PinnedToSHA,
+		"latest_release": a.LatestRelease,
+		"well_known_org": a.WellKnownOrg,
 	}, nil
 }
 

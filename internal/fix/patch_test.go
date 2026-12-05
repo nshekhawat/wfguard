@@ -1,18 +1,18 @@
-package harden_test
+package fix_test
 
 import (
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/v2/internal/harden"
+	"github.com/nshekhawat/wfguard/v2/internal/fix"
 )
 
 func TestUnifiedPatch_BasicHunk(t *testing.T) {
 	before := "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"
 	after := "name: ci\non: push\nperm" + "issions:\n  contents: read\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"
 
-	patch, err := harden.UnifiedPatch([]harden.FilePatch{{
+	patch, err := fix.UnifiedPatch([]fix.FilePatch{{
 		Path:   ".github/workflows/ci.yml",
 		Before: before,
 		After:  after,
@@ -35,7 +35,7 @@ func TestUnifiedPatch_BasicHunk(t *testing.T) {
 
 func TestUnifiedPatch_SkipsUnchanged(t *testing.T) {
 	src := "name: ci\non: push\n"
-	patch, err := harden.UnifiedPatch([]harden.FilePatch{{
+	patch, err := fix.UnifiedPatch([]fix.FilePatch{{
 		Path:   "x.yml",
 		Before: src,
 		After:  src,
@@ -49,7 +49,7 @@ func TestUnifiedPatch_SkipsUnchanged(t *testing.T) {
 }
 
 func TestUnifiedPatch_SkipsEmptyAfter(t *testing.T) {
-	patch, err := harden.UnifiedPatch([]harden.FilePatch{{
+	patch, err := fix.UnifiedPatch([]fix.FilePatch{{
 		Path:   "x.yml",
 		Before: "name: ci\n",
 		After:  "",
@@ -63,7 +63,7 @@ func TestUnifiedPatch_SkipsEmptyAfter(t *testing.T) {
 }
 
 func TestUnifiedPatch_MultipleFiles(t *testing.T) {
-	patch, err := harden.UnifiedPatch([]harden.FilePatch{
+	patch, err := fix.UnifiedPatch([]fix.FilePatch{
 		{Path: "a.yml", Before: "a: 1\n", After: "a: 2\n"},
 		{Path: "b.yml", Before: "b: 1\n", After: "b: 2\n"},
 	})
@@ -89,7 +89,7 @@ func TestUnifiedPatch_NoPhantomTrailingLine(t *testing.T) {
 	before := "name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
 	after := "name: ci\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
 
-	patch, err := harden.UnifiedPatch([]harden.FilePatch{{
+	patch, err := fix.UnifiedPatch([]fix.FilePatch{{
 		Path:   "ci.yml",
 		Before: before,
 		After:  after,
@@ -122,7 +122,7 @@ func TestUnifiedPatch_NormalizesTrailingNewlines(t *testing.T) {
 	before := "name: ci\non: push\njobs: {}\n"
 	after := "name: ci\non: pull_request\njobs: {}\n\n\n" // extra trailing blank lines
 
-	patch, err := harden.UnifiedPatch([]harden.FilePatch{{
+	patch, err := fix.UnifiedPatch([]fix.FilePatch{{
 		Path:   "ci.yml",
 		Before: before,
 		After:  after,
@@ -152,7 +152,7 @@ func TestUnifiedPatch_NormalizesTrailingNewlines(t *testing.T) {
 }
 
 func TestUnifiedPatch_EmptyInput(t *testing.T) {
-	patch, err := harden.UnifiedPatch(nil)
+	patch, err := fix.UnifiedPatch(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

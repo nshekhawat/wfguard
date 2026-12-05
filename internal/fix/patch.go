@@ -1,10 +1,7 @@
-// Package harden builds unified diffs from before/after pairs of workflow
-// files and composes them into a single `git apply`-compatible patch.
-//
-// The "before/after" pairs come from the LLM fixer (internal/llm.Fixer);
-// this package is the format-and-orchestration layer that doesn't itself
-// know anything about LLMs.
-package harden
+package fix
+
+// This file renders before/after file pairs as one `git apply`-compatible
+// unified patch (used by `wfguard fix` without --write).
 
 import (
 	"bytes"
@@ -14,7 +11,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
-// FilePatch is one (path, before, after) triple produced by the fixer.
+// FilePatch is one (path, before, after) triple produced by a fixer.
 // Path is repo-relative (the same path that lives in Workflow.Path).
 type FilePatch struct {
 	Path   string

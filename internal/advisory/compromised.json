@@ -3,7 +3,9 @@
     "repo": "tj-actions/changed-files",
     "date": "2025-03-14",
     "summary": "All tags were repointed to a commit that dumped runner memory (including secrets) into workflow logs (CVE-2025-30066).",
-    "bad_commits": ["0e58ed8671d6b60d0890c21b07f8835ace038e67"],
+    "bad_commits": [
+      "0e58ed8671d6b60d0890c21b07f8835ace038e67"
+    ],
     "fixed_in": "v46.0.1",
     "url": "https://github.com/advisories/GHSA-mrrh-fwg8-r2c3"
   },
@@ -30,14 +32,16 @@
   {
     "repo": "checkmarx/kics-github-action",
     "date": "2026-03-23",
-    "summary": "A compromised service account force-pushed tags to malicious commits (repeated 2026-04-22).",
-    "url": "https://checkmarx.com/blog/ongoing-security-updates/"
+    "summary": "A compromised Checkmarx service account force-pushed all 35 release tags to commits carrying an infostealer (TeamPCP campaign); malicious 12:58-16:50 UTC.",
+    "fixed_in": "v2.1.20",
+    "url": "https://www.stepsecurity.io/blog/checkmarx-kics-github-action-compromised-malware-injected-in-all-git-tags"
   },
   {
     "repo": "checkmarx/ast-github-action",
     "date": "2026-03-23",
-    "summary": "A compromised service account force-pushed tags to malicious commits (repeated 2026-04-22).",
-    "url": "https://checkmarx.com/blog/ongoing-security-updates/"
+    "summary": "All published tags were overwritten with malicious commits by the same compromised service account (TeamPCP); tag 2.3.35 was poisoned again on 2026-04-22, which led to the Bitwarden CLI compromise.",
+    "fixed_in": "v2.3.36",
+    "url": "https://juliet.sh/blog/checkmarx-supply-chain-compromise-what-ci-cd-teams-need-to-know"
   },
   {
     "repo": "xygeni/xygeni-action",
@@ -48,26 +52,26 @@
   },
   {
     "repo": "actions-cool/issues-helper",
-    "date": "2026-05-17",
-    "summary": "All tags were moved to an impostor commit.",
-    "url": "https://thehackernews.com/2026/05/github-actions-supply-chain-attack.html"
+    "date": "2026-05-18",
+    "summary": "All 53 tags were moved to impostor commits that read Runner.Worker memory and exfiltrated credentials (Mini Shai-Hulud cluster). The repository is now disabled by GitHub; replace the action.",
+    "url": "https://www.stepsecurity.io/blog/actions-cool-issues-helper-github-action-compromised-all-tags-point-to-imposter-commit-that-exfiltrates-ci-cd-credentials"
   },
   {
     "repo": "actions-cool/maintain-one-comment",
-    "date": "2026-05-17",
-    "summary": "All tags were moved to an impostor commit.",
+    "date": "2026-05-18",
+    "summary": "All 15 tags were moved to impostor commits in the same incident as issues-helper. The repository is now disabled by GitHub; replace the action.",
     "url": "https://thehackernews.com/2026/05/github-actions-supply-chain-attack.html"
   },
   {
     "repo": "codfish/semantic-release-action",
     "date": "2026-06-24",
-    "summary": "Tags were poisoned with a worm payload.",
-    "url": "https://www.stepsecurity.io/incidents"
+    "summary": "An attacker force-pushed a malicious commit and moved 11 version tags (v1-v5) to it; the payload steals GITHUB_TOKEN and NPM_TOKEN (Miasma / Mini Shai-Hulud). The repository is now disabled by GitHub; replace the action.",
+    "url": "https://www.aikido.dev/blog/compromised-github-action-codfish-steals-secrets"
   },
   {
     "repo": "simonecorsi/mawesome",
     "date": "2026-06-24",
-    "summary": "Tags were poisoned with a worm payload.",
-    "url": "https://www.stepsecurity.io/incidents"
+    "summary": "Malicious commits were force-pushed and version tags moved within hours of the codfish compromise (Miasma campaign). The repository is now disabled by GitHub; replace the action.",
+    "url": "https://thehackernews.com/2026/06/miasma-malware-targets-npm-packages-and.html"
   }
 ]

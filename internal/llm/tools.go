@@ -53,7 +53,8 @@ func ToolDecls() []ToolDecl {
 			Name: "resolve_reference",
 			Description: "Returns metadata about an action reference: whether it is " +
 				"pinned to a commit SHA, the resolved SHA, the latest release tag, " +
-				"and whether the publisher is verified by GitHub.",
+				"and whether the publisher is one of the large, well-known orgs " +
+				"(this is not GitHub's verified-creator badge).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

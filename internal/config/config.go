@@ -54,7 +54,10 @@ type Ignore struct {
 // Load reads the config at p, or discovers one under root when p is "".
 // A missing file yields an empty config.
 func Load(p, root string) (*Config, error) {
-	if p == "" {
+	// With no explicit path and no repository root (remote and org scans),
+	// nothing is loaded: falling back to the working directory would apply
+	// whatever policy happens to sit there.
+	if p == "" && root != "" {
 		for _, n := range FileNames {
 			cand := filepath.Join(root, n)
 			if _, err := os.Stat(cand); err == nil {
@@ -190,7 +193,7 @@ func (c *Config) Suppress(fs []findings.Finding, repo *workflow.Repo, now time.T
 			continue
 		}
 		for _, l := range []int{f.Line, f.Line - 1} {
-			if d, ok := inline[inlineKey{f.File, l}]; ok && (d.rules[f.RuleID] || d.rules["*"]) {
+			if d, ok := inline[inlineKey{f.File, l}]; ok && d.rules[f.RuleID] {
 				f.Suppressed, f.SuppressedReason = true, "inline: "+d.reason
 				d.used = true
 				break
@@ -257,10 +260,22 @@ func inlineIgnores(repo *workflow.Repo) (map[inlineKey]*directive, []Warning) {
 				continue
 			}
 			d := &directive{rules: map[string]bool{}, reason: reason}
+			wildcard := false
 			for _, r := range strings.Split(m[1], ",") {
-				if r = strings.TrimSpace(r); r != "" {
+				if r = strings.TrimSpace(r); r == "*" {
+					wildcard = true
+				} else if r != "" {
 					d.rules[r] = true
 				}
+			}
+			if wildcard {
+				// A blanket inline ignore hides findings nobody has reviewed,
+				// including ones from rules added later. Name the rules, or
+				// use a path-scoped ignore in .wfguard.yml.
+				warns = append(warns, Warning{File: wf.Path, Line: i + 1, Msg: "wfguard ignore[*] is not allowed inline; list the rule IDs instead (the * is ignored)"})
+			}
+			if len(d.rules) == 0 {
+				continue
 			}
 			out[inlineKey{wf.Path, i + 1}] = d
 		}

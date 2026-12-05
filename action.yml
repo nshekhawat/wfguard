@@ -70,7 +70,12 @@ runs:
         gh release download "$version" --repo nshekhawat/wfguard --pattern "$archive" --pattern checksums.txt --clobber
         # The trailing "-" (read the list from stdin) is required by the BSD
         # sha256sum on macOS runners and accepted by GNU coreutils.
-        grep " ${archive}\$" checksums.txt | sha256sum --check --strict -
+        line=$(grep " ${archive}\$" checksums.txt || true)
+        if [[ -z "$line" ]]; then
+          echo "checksums.txt has no entry for $archive" >&2
+          exit 1
+        fi
+        printf '%s\n' "$line" | sha256sum --check --strict -
         # Accept only provenance signed by the release workflow for this tag.
         gh attestation verify "$archive" --repo nshekhawat/wfguard \
           --signer-workflow nshekhawat/wfguard/.github/workflows/release.yml \

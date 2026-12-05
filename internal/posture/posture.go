@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/google/go-github/v66/github"
+	"github.com/google/go-github/v93/github"
 
 	"github.com/nshekhawat/wfguard/v2/internal/findings"
 )
@@ -44,11 +44,11 @@ type Checker struct {
 }
 
 func (c *Checker) getJSON(ctx context.Context, path string, v any) (int, error) {
-	req, err := c.Client.NewRequest(http.MethodGet, path, nil)
+	req, err := c.Client.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return 0, err
 	}
-	resp, err := c.Client.Do(ctx, req, v)
+	resp, err := c.Client.Do(req, v)
 	code := 0
 	if resp != nil {
 		code = resp.StatusCode

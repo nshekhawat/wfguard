@@ -27,7 +27,7 @@ Attacks on CI/CD supply chains now happen every week. Compromised actions, poiso
 ## Install
 
 ```sh
-# Go 1.27+
+# Go 1.27.4+
 go install github.com/nshekhawat/wfguard/v2/cmd/wfguard@latest
 
 # or download a release binary (Linux, macOS, Windows; amd64/arm64)
@@ -159,7 +159,7 @@ To suppress one finding inline, add a comment on the line or the line above it. 
 - run: echo "${{ github.event.issue.title }}"  # wfguard: ignore[expression-injection] output is only logged
 ```
 
-wfguard warns about inline ignores that have no reason or that never match a finding. Suppressed findings still appear in SARIF, marked as suppressions.
+Inline ignores must name the rules; `ignore[*]` is rejected. wfguard warns about inline ignores that have no reason, use `*`, or never match a finding. Suppressed findings still appear in SARIF, marked as suppressions.
 
 **Baselines** let you adopt wfguard on an existing codebase without fixing everything on day one:
 
@@ -192,7 +192,7 @@ wfguard scan --org my-org --posture --repo-filter '^svc-' --concurrency 8
   These checks need a token with read access to administration settings. Any setting that cannot be read is reported as `unknown`, not as a failure.
 - **GitHub Enterprise Server.** Use `--github-api-url https://ghe.example.com/api/v3/`.
 
-Remote and organisation scans use only the policy passed with `--config`. A scanned repository's own `.wfguard.yml` and its inline `# wfguard: ignore` comments are not honoured, because the repository could otherwise suppress its own findings.
+Remote and organisation scans use only the policy passed with `--config`; without it they apply no policy, not even a `.wfguard.yml` in your working directory. A scanned repository's own `.wfguard.yml` and its inline `# wfguard: ignore` comments are not honoured, because the repository could otherwise suppress its own findings.
 
 ## Reports
 

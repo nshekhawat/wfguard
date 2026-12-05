@@ -101,13 +101,13 @@ The LLM fixer, when used, must pass the same checks and also remove at least one
 
 ### 3.6 Suppression order
 
-The order is: config `rules.<id>.disabled`, then the engine's severity remap, then config `ignore` entries (which need a reason, can carry an `until` expiry, and match by path glob), then inline `# wfguard: ignore[...] reason` (local scans only: remote and organisation scans do not honour comments in the scanned repository), then the baseline. Suppressed findings stay in JSON and SARIF, marked as suppressed. Warnings are raised for ignores without a reason, expired ignores, unused inline ignores, and stale baseline entries.
+The order is: config `rules.<id>.disabled`, then the engine's severity remap, then config `ignore` entries (which need a reason, can carry an `until` expiry, and match by path glob), then inline `# wfguard: ignore[rule-ids] reason` (named rules only, no `*`; local scans only: remote and organisation scans do not honour comments in the scanned repository), then the baseline. Suppressed findings stay in JSON and SARIF, marked as suppressed. Warnings are raised for ignores without a reason, inline wildcards, expired ignores, unused inline ignores, and stale baseline entries. With no `--config`, remote and organisation scans load no policy at all, not even from the working directory.
 
 ## 4. Data sources
 
 | Source | Used by | Notes |
 |---|---|---|
-| `internal/advisory/compromised.json` (embedded) | `compromised-action` | Curated from public incident write-ups (2025–2026). Entries carry the first clean version or the bad commits where a GitHub advisory states them (tj-actions, trivy-action, setup-trivy, xygeni-action). The others match every tag reference to the action, because no fixed version is published. The list should be re-checked against the primary advisories before every release. |
+| `internal/advisory/compromised.json` (embedded) | `compromised-action` | Curated from public incident write-ups (2025–2026). Every entry was checked against a GitHub advisory or, where none exists, at least two independent incident write-ups (December 2026). Entries carry the first clean version where one is published; the actions-cool, codfish and simonecorsi repositories have since been disabled by GitHub, so the only fix is to replace them. A tag reference to a listed action is always reported, because the incidents moved existing tags. Re-check the list against the primary sources before every release. |
 | GitHub global advisories | `known-vulnerable-action` | `reviewed` and `malware` types; withdrawn advisories are ignored. |
 | GitHub REST repos, tags, compare | `impostor-commit`, `archived-action`, the fixer | |
 | Organisation and repository Actions settings | `--posture` | `actions/permissions`, `actions/permissions/workflow`, rulesets and branch protection. `sha_pinning_required` and `actions/permissions/fork-pr-contributor-approval` are newer fields; when they are missing, or any setting cannot be read (for example a 403 on branch protection), the check reports `unknown`. |

@@ -14,7 +14,6 @@ import (
 	"github.com/nshekhawat/wfguard/v2/internal/findings"
 	"github.com/nshekhawat/wfguard/v2/internal/llm"
 	"github.com/nshekhawat/wfguard/v2/internal/online"
-	"github.com/nshekhawat/wfguard/v2/internal/resolver"
 	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
@@ -66,17 +65,16 @@ func runAgentPass(ctx context.Context, repo *workflow.Repo, prior []findings.Fin
 	if err != nil {
 		return nil, err
 	}
-	token := firstNonEmpty(os.Getenv("WFGUARD_GITHUB_TOKEN"), os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN"))
-	res := resolver.NewGitHubResolver(resolver.NewAuthedClient(token), resolver.NewCache(""))
 
 	wfMap := map[string]*workflow.Workflow{}
 	for _, wf := range repo.All() {
 		wfMap[wf.Path] = wf
 	}
 	acc := findings.NewAccumulator()
-	d := &llm.AuditDispatcher{Workflows: wfMap, Resolver: res, Compromised: db, Acc: acc}
+	d := &llm.AuditDispatcher{Workflows: wfMap, Compromised: db, Acc: acc}
 	if gh != nil {
 		d.Advisories = gh.Advisories
+		d.Actions = gh
 	}
 	agent := llm.NewAgent(gen, d, model, llm.SystemPrompt)
 	agent.MaxSteps = f.maxSteps

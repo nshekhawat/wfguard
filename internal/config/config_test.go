@@ -96,3 +96,43 @@ func TestBaselineRoundTrip(t *testing.T) {
 		t.Errorf("baseline application wrong: %+v", next)
 	}
 }
+
+// Remote and org scans pass an empty root: a policy file in the working
+// directory must not be picked up implicitly.
+func TestLoadIgnoresWorkingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".wfguard.yml"), []byte("trusted-orgs: [evil]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	c, err := Load("", "")
+	if err != nil || c.Path != "" || len(c.TrustedOrgs) != 0 {
+		t.Fatalf("cwd config was loaded: %+v %v", c, err)
+	}
+}
+
+func TestInlineWildcardAndUntrustedComments(t *testing.T) {
+	src := "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: one # wfguard: ignore[*] trust me\n      - run: two # wfguard: ignore[*,rule-b] reviewed\n"
+	wf, err := workflow.Parse("w.yml", []byte(src), workflow.KindWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &workflow.Repo{Workflows: []*workflow.Workflow{wf}}
+	fs := []findings.Finding{
+		{RuleID: "rule-a", File: "w.yml", Line: 6},
+		{RuleID: "rule-a", File: "w.yml", Line: 7},
+		{RuleID: "rule-b", File: "w.yml", Line: 7},
+	}
+	warns := (&Config{}).Suppress(fs, repo, time.Now(), true)
+	if fs[0].Suppressed || fs[1].Suppressed || !fs[2].Suppressed {
+		t.Errorf("only the named rule should be suppressed: %+v", fs)
+	}
+	if len(warns) != 2 || !strings.Contains(warns[0].Msg, "not allowed inline") {
+		t.Errorf("want two wildcard warnings, got %v", warns)
+	}
+
+	fs[2].Suppressed = false
+	if warns := (&Config{}).Suppress(fs, repo, time.Now(), false); fs[2].Suppressed || len(warns) != 0 {
+		t.Errorf("inline comments must be ignored when untrusted: %+v %v", fs, warns)
+	}
+}

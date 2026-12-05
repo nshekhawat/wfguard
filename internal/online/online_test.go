@@ -77,6 +77,23 @@ func server(t *testing.T) (*Client, *int) {
 	mux.HandleFunc("/api/v3/repos/gone/away", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	})
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	mux.HandleFunc("/api/v3/repos/o/r/contents/sub/action.yml", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("ref") != goodSHA {
+			http.Error(w, "wrong ref", http.StatusBadRequest)
+			return
+		}
+		js(w, map[string]string{"type": "file", "encoding": "base64", "content": b64("runs:\n  using: node24\n  main: dist/index.js\n")})
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/contents/sub/dist/index.js", func(w http.ResponseWriter, r *http.Request) {
+		js(w, map[string]string{"type": "file", "encoding": "base64", "content": b64("console.log(1)")})
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/contents/", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		js(w, map[string]string{"tag_name": "v1.2.3"})
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	c, err := New("", srv.URL+"/api/v3/")
@@ -146,5 +163,20 @@ func TestFetchRepo(t *testing.T) {
 	}
 	if !strings.HasPrefix(repo.Workflows[0].Line(1), "on: push") {
 		t.Errorf("content not decoded")
+	}
+}
+
+func TestActionSource(t *testing.T) {
+	c, _ := server(t)
+	a, err := c.ActionSource(context.Background(), "o/r/sub@v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.SHA != goodSHA || a.PinnedToSHA || a.Path != "sub" || a.Using != "node24" ||
+		a.EntryScript != "console.log(1)" || a.LatestRelease != "v1.2.3" || a.WellKnownOrg {
+		t.Errorf("unexpected source: %+v", a)
+	}
+	if _, err := c.ActionSource(context.Background(), "./local"); err == nil {
+		t.Error("local action should be rejected")
 	}
 }

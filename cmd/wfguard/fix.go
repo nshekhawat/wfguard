@@ -16,7 +16,6 @@ import (
 	"github.com/nshekhawat/wfguard/v2/internal/engine"
 	"github.com/nshekhawat/wfguard/v2/internal/findings"
 	"github.com/nshekhawat/wfguard/v2/internal/fix"
-	"github.com/nshekhawat/wfguard/v2/internal/harden"
 	"github.com/nshekhawat/wfguard/v2/internal/ingest"
 	"github.com/nshekhawat/wfguard/v2/internal/llm"
 	"github.com/nshekhawat/wfguard/v2/internal/online"
@@ -126,9 +125,9 @@ func runFix(ctx context.Context, stdout io.Writer, target string, f *fixFlags) e
 		}
 	}
 
-	var patches []harden.FilePatch
+	var patches []fix.FilePatch
 	for _, p := range workflow.SortedKeys(res.After) {
-		patches = append(patches, harden.FilePatch{Path: p, Before: res.Before[p], After: res.After[p]})
+		patches = append(patches, fix.FilePatch{Path: p, Before: res.Before[p], After: res.After[p]})
 	}
 	for _, c := range res.Changes {
 		fmt.Fprintf(os.Stderr, "fixed  %s:%d  %-22s %s\n", c.File, c.Line, c.RuleID, c.Desc)
@@ -141,7 +140,7 @@ func runFix(ctx context.Context, stdout io.Writer, target string, f *fixFlags) e
 		return nil
 	}
 	if !f.write {
-		patch, err := harden.UnifiedPatch(patches)
+		patch, err := fix.UnifiedPatch(patches)
 		if err != nil {
 			return err
 		}
