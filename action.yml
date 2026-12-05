@@ -15,7 +15,7 @@ inputs:
     # part of this file, pinning the action to a commit SHA also pins the
     # binary it installs.
     description: wfguard release to install
-    default: v2.1.1
+    default: v2.1.2
   min-severity:
     description: Report findings at or above this severity (critical|high|medium|low|info)
     default: high
