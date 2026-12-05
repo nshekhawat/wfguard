@@ -11,12 +11,18 @@ import (
 
 // ---- trust ---------------------------------------------------------------
 
-func trustedOwner(uses string, extras []string) bool {
+// trusted reports whether uses: comes from a trusted publisher: the
+// built-in list, --trusted-org, or the scanned repository's own owner.
+func (c *Context) trusted(uses string) bool {
 	repo := workflow.ActionRepo(uses)
 	if repo == "" {
 		return true // local or docker — not a third-party action
 	}
-	return resolver.IsTrustedOrg(strings.SplitN(repo, "/", 2)[0], extras)
+	owner := strings.SplitN(repo, "/", 2)[0]
+	if c.Repo != nil && c.Repo.Owner != "" && strings.EqualFold(owner, c.Repo.Owner) {
+		return true
+	}
+	return resolver.IsTrustedOrg(owner, c.Opts.TrustedOrgs)
 }
 
 // ---- trigger-based severity -----------------------------------------------
@@ -135,6 +141,8 @@ func untrustedCheckout(st *workflow.Step) (how string, ok bool) {
 
 var publishRunRe = regexp.MustCompile(`\b(npm|pnpm|yarn|bun)\s+(publish|npm\s+publish)\b|\bnpx\s+(semantic-release|changeset\s+publish|lerna\s+publish)|\btwine\s+upload\b|\buv\s+publish\b|\bpoetry\s+publish\b|\bflit\s+publish\b|\bhatch\s+publish\b|\bcargo\s+publish\b|\bgem\s+push\b|\b(vsce|ovsx)\s+publish\b|\bdotnet\s+nuget\s+push\b|\bnuget\s+push\b|\bmvn\s+[^\n]*\bdeploy\b|\bgradlew?\s+[^\n]*\bpublish|\bgoreleaser\s+release\b|\bjsr\s+publish\b|\bdeno\s+publish\b`)
 
+var dryRunRe = regexp.MustCompile(`--dry-run\b|\s-n\b|--dryrun\b`)
+
 var publishActions = map[string]bool{
 	"pypa/gh-action-pypi-publish":      true,
 	"js-devtools/npm-publish":          true,
@@ -155,8 +163,10 @@ func publishStep(st *workflow.Step) (string, bool) {
 		}
 		return "", false
 	}
-	if m := publishRunRe.FindString(st.Run); m != "" {
-		return m, true
+	for _, line := range strings.Split(st.Run, "\n") {
+		if m := publishRunRe.FindString(line); m != "" && !dryRunRe.MatchString(line) {
+			return m, true
+		}
 	}
 	return "", false
 }
@@ -261,7 +271,7 @@ func executesAfter(j *workflow.Job, i int) (*workflow.Step, bool) {
 		if st.Index <= i {
 			continue
 		}
-		if st.IsRun() || strings.HasPrefix(st.Uses, "./") {
+		if st.IsRun() || workflow.IsLocalUses(st.Uses) {
 			return st, true
 		}
 		if st.IsUses() && buildActionRe.MatchString(st.ActionName()) {

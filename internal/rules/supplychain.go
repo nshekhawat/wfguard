@@ -24,7 +24,7 @@ func remoteRefs(r *workflow.Repo) []actionRef {
 	var out []actionRef
 	for _, wf := range r.All() {
 		for _, j := range wf.Jobs {
-			if j.IsCall() && !strings.HasPrefix(j.Uses, "./") {
+			if j.IsCall() && !workflow.IsLocalUses(j.Uses) {
 				out = append(out, actionRef{wf: wf, job: j, uses: j.Uses, pos: j.UsesPos})
 			}
 			for _, st := range j.Steps {
@@ -75,7 +75,7 @@ func (r UnpinnedAction) Check(c *Context) []findings.Finding {
 			continue // compromised-action reports these at higher severity
 		}
 		f := c.New(m, a.wf, a.job, a.step, a.pos)
-		trusted := trustedOwner(a.uses, c.Opts.TrustedOrgs)
+		trusted := c.trusted(a.uses)
 		branch := ref == "" || branchRefRe.MatchString(strings.ToLower(ref))
 		switch {
 		case branch:

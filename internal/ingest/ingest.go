@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -38,7 +40,29 @@ func ScanDir(root string) (*workflow.Repo, []error) {
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {
 		return nil, []error{fmt.Errorf("%s: not a directory", root)}
 	}
-	return Load(os.DirFS(root), root)
+	repo, errs := Load(os.DirFS(root), root)
+	if repo != nil && repo.Owner == "" {
+		repo.Owner = gitOwner(root)
+	}
+	return repo, errs
+}
+
+var remoteURLRe = regexp.MustCompile(`(?m)^\s*url\s*=\s*\S*?[:/]([A-Za-z0-9_.-]+)/[A-Za-z0-9_.-]+?(\.git)?\s*$`)
+
+// gitOwner returns the owner of the "origin" remote in root/.git/config.
+func gitOwner(root string) string {
+	b, err := os.ReadFile(filepath.Join(root, ".git", "config"))
+	if err != nil {
+		return ""
+	}
+	cfg := string(b)
+	if i := strings.Index(cfg, `[remote "origin"]`); i >= 0 {
+		cfg = cfg[i:]
+	}
+	if m := remoteURLRe.FindStringSubmatch(cfg); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // Load discovers workflows and local actions in fsys. Parse errors on

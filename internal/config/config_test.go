@@ -29,7 +29,7 @@ func TestLoadAndValidate(t *testing.T) {
 		t.Fatalf("load: %v %+v", err, c)
 	}
 	for _, bad := range []string{
-		"ignore:\n  - rule: x\n",                                // no reason
+		"ignore:\n  - rule: x\n",                                 // no reason
 		"ignore:\n  - rule: x\n    reason: y\n    until: soon\n", // bad date
 		"min-severity: extreme\n",
 		"unknown-key: 1\n",
@@ -58,7 +58,7 @@ func TestSuppress(t *testing.T) {
 	c := &Config{Ignore: []Ignore{
 		{Rule: "rule-x", Reason: "accepted", Paths: []string{"w.yml"}},
 		{Rule: "rule-y", Reason: "accepted", Paths: []string{"w.yml"}}, // path doesn't match
-		{Rule: "rule-z", Reason: "old", Until: "2020-01-01"},            // expired
+		{Rule: "rule-z", Reason: "old", Until: "2020-01-01"},           // expired
 	}}
 	warns := c.Suppress(fs, repo, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	want := []bool{true, false, true, false, false}

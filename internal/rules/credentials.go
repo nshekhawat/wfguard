@@ -98,7 +98,8 @@ func (SecretsInherit) Meta() Meta {
 		Category: CatCredentials, Severity: findings.Medium, Confidence: findings.ConfHigh,
 		Summary: "`secrets: inherit` passes every repository, environment and organization secret to the called workflow.",
 		Description: "The callee — and every action it uses — can read all secrets, not just the ones it needs. For third-party reusable " +
-			"workflows this hands your whole secret store to code you don't control.",
+			"workflows this hands your whole secret store to code you don't control (high); for the same organization it is medium; " +
+			"for workflows in the same repository it is low.",
 		Remediation: "Pass secrets explicitly: `secrets: { NPM_TOKEN: ${{ secrets.NPM_TOKEN }} }`.",
 		CWE:         []string{"CWE-200", "CWE-272"},
 	}
@@ -114,7 +115,11 @@ func (r SecretsInherit) Check(c *Context) []findings.Finding {
 			}
 			f := c.New(m, wf, j, nil, j.SecretsPos)
 			f.Message = fmt.Sprintf("Job passes all secrets to `%s`.", j.Uses)
-			if !strings.HasPrefix(j.Uses, "./") && !trustedOwner(j.Uses, c.Opts.TrustedOrgs) {
+			switch {
+			case workflow.IsLocalUses(j.Uses):
+				f.Severity = findings.Low
+				f.Message += " The callee lives in this repository, but every job and action it runs can read all secrets."
+			case !c.trusted(j.Uses):
 				f.Severity = findings.High
 				f.Message += " The callee is a third-party workflow."
 			}
@@ -200,10 +205,10 @@ func (r SecretsExposure) Check(c *Context) []findings.Finding {
 	m := r.Meta()
 	var out []findings.Finding
 	forEachStep(c.Repo, func(wf *workflow.Workflow, j *workflow.Job, st *workflow.Step) {
-		if !st.IsUses() || strings.HasPrefix(st.Uses, "./") || strings.HasPrefix(st.Uses, "docker://") {
+		if !st.IsUses() || workflow.ActionRepo(st.Uses) == "" {
 			return
 		}
-		if workflow.IsSHA(workflow.UsesRef(st.Uses)) || trustedOwner(st.Uses, c.Opts.TrustedOrgs) {
+		if workflow.IsSHA(workflow.UsesRef(st.Uses)) || c.trusted(st.Uses) {
 			return
 		}
 		var names []string

@@ -487,7 +487,8 @@ func TestPermissionsAndSecrets(t *testing.T) {
 	})
 	check(t, "secrets-inherit", []tc{
 		{name: "third party", files: map[string]string{wf: "on: push\njobs:\n  a:\n    uses: other/repo/.github/workflows/x.yml@v1\n    secrets: inherit\n"}, want: 1, sev: findings.High},
-		{name: "local", files: map[string]string{wf: "on: push\njobs:\n  a:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n"}, want: 1, sev: findings.Medium},
+		{name: "local", files: map[string]string{wf: "on: push\njobs:\n  a:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n"}, want: 1, sev: findings.Low},
+		{name: "same repo $/ syntax", files: map[string]string{wf: "on: push\njobs:\n  a:\n    uses: $/.github/workflows/x.yml\n    secrets: inherit\n"}, want: 1, sev: findings.Low},
 	})
 	check(t, "overprovisioned-secrets", []tc{
 		{name: "toJSON", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - env:\n          ALL: ${{ toJSON(secrets) }}\n        run: echo\n"}, want: 1},
@@ -565,7 +566,7 @@ func TestSupplyChainOffline(t *testing.T) {
 		{name: "untrusted branch high", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@main\n"}, want: 1, sev: findings.High},
 		{name: "reusable workflow", files: map[string]string{wf: "on: push\njobs:\n  a:\n    uses: rando/wf/.github/workflows/x.yml@v2\n"}, want: 1, msg: "lockfile"},
 		{name: "lockfile lowers step severity", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@v1\n", ".github/workflows/actions.lock": ""}, want: 1, sev: findings.Low},
-		{name: "sha and local ok", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@0123456789abcdef0123456789abcdef01234567\n      - uses: ./local\n"}, want: 0},
+		{name: "sha and local ok", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@0123456789abcdef0123456789abcdef01234567\n      - uses: ./local\n      - uses: $/.github/actions/x\n"}, want: 0},
 	})
 	check(t, "compromised-action", []tc{
 		{name: "known bad commit", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: tj-actions/changed-files@0e58ed8671d6b60d0890c21b07f8835ace038e67\n"}, want: 1, sev: findings.Critical},

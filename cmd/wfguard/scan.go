@@ -211,6 +211,7 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 			return err
 		}
 		repo, errs := ingest.Load(rr.FS, rr.FullName)
+		repo.Owner, _, _ = strings.Cut(rr.FullName, "/")
 		displayName = rr.FullName
 		targets = []*scanTarget{{name: rr.FullName, repo: repo, remote: rr, errs: errs}}
 	}
@@ -410,6 +411,7 @@ func fetchOrg(ctx context.Context, gh *online.Client, f *scanFlags) ([]*scanTarg
 				return
 			}
 			repo, errs := ingest.Load(rr.FS, rr.FullName)
+			repo.Owner, _, _ = strings.Cut(rr.FullName, "/")
 			out[i] = &scanTarget{name: rr.FullName, repo: repo, remote: rr, errs: errs}
 		}(i, r)
 	}

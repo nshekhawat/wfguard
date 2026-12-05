@@ -262,9 +262,16 @@ func (s *Step) Label() string {
 // the ref stripped, or "" for local/docker references.
 func (s *Step) ActionName() string { return ActionName(s.Uses) }
 
+// IsLocalUses reports whether uses: refers to a path in the same repository:
+// "./path" (relative to the workspace) or "$/path" (relative to the
+// repository at the workflow's own ref).
+func IsLocalUses(uses string) bool {
+	return strings.HasPrefix(uses, "./") || strings.HasPrefix(uses, "$/")
+}
+
 // ActionName returns the lower-cased "owner/repo[/path]" for a uses: string.
 func ActionName(uses string) string {
-	if uses == "" || strings.HasPrefix(uses, "./") || strings.HasPrefix(uses, "docker://") {
+	if uses == "" || IsLocalUses(uses) || strings.HasPrefix(uses, "docker://") {
 		return ""
 	}
 	if i := strings.LastIndex(uses, "@"); i >= 0 {
@@ -307,7 +314,10 @@ func IsSHA(ref string) bool {
 // Repo is the set of files wfguard analyzes for one repository.
 type Repo struct {
 	// Name is a display name: a local path or "owner/repo".
-	Name      string
+	Name string
+	// Owner is the repository owner (org/user) when known; actions and
+	// reusable workflows from the same owner are treated as first-party.
+	Owner     string
 	Workflows []*Workflow
 	Actions   []*Workflow // local action.yml files
 	// Files lists other notable repo-relative paths that exist (lockfile,
@@ -334,10 +344,10 @@ func (r *Repo) File(path string) *Workflow {
 
 // LocalAction resolves a local `uses: ./path` reference to its action.yml.
 func (r *Repo) LocalAction(uses string) *Workflow {
-	if !strings.HasPrefix(uses, "./") {
+	if !IsLocalUses(uses) {
 		return nil
 	}
-	dir := strings.TrimSuffix(strings.TrimPrefix(uses, "./"), "/")
+	dir := strings.TrimSuffix(uses[2:], "/")
 	for _, a := range r.Actions {
 		d := strings.TrimSuffix(strings.TrimSuffix(a.Path, "action.yml"), "action.yaml")
 		d = strings.TrimSuffix(d, "/")
@@ -351,10 +361,10 @@ func (r *Repo) LocalAction(uses string) *Workflow {
 // LocalWorkflow resolves a local reusable-workflow reference
 // (`uses: ./.github/workflows/x.yml`).
 func (r *Repo) LocalWorkflow(uses string) *Workflow {
-	if !strings.HasPrefix(uses, "./") {
+	if !IsLocalUses(uses) {
 		return nil
 	}
-	p := strings.TrimPrefix(uses, "./")
+	p := uses[2:]
 	if i := strings.LastIndex(p, "@"); i >= 0 {
 		p = p[:i]
 	}

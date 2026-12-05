@@ -74,7 +74,7 @@ func (b *Builder) Add(r *workflow.Repo, repoName string) {
 			for _, l := range j.RunsOn {
 				bump(b.runners, l, repoName)
 			}
-			if j.IsCall() && !strings.HasPrefix(j.Uses, "./") {
+			if j.IsCall() && !workflow.IsLocalUses(j.Uses) {
 				b.use(j.Uses, "reusable-workflow", wf.Path, repoName)
 			}
 			for _, kv := range append(append(workflow.Map{}, j.Env.Entries...), j.With...) {
@@ -90,7 +90,7 @@ func (b *Builder) Add(r *workflow.Repo, repoName string) {
 				switch {
 				case strings.HasPrefix(st.Uses, "docker://"):
 					b.use(st.Uses, "docker", wf.Path, repoName)
-				case st.IsUses() && !strings.HasPrefix(st.Uses, "./"):
+				case st.IsUses() && !workflow.IsLocalUses(st.Uses):
 					b.use(st.Uses, "action", wf.Path, repoName)
 				}
 				b.secretsIn(st.Run, repoName)
