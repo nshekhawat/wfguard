@@ -42,7 +42,7 @@ func (r SelfHostedRunner) Check(c *Context) []findings.Finding {
 			if label == "" {
 				continue
 			}
-			ev, chain := untrustedReach(cg, wf, j, map[string]bool{})
+			ev, chain, guard := untrustedReach(cg, wf, j, map[string]bool{})
 			if len(ev) == 0 {
 				continue
 			}
@@ -52,9 +52,9 @@ func (r SelfHostedRunner) Check(c *Context) []findings.Finding {
 			} else {
 				f.Message = fmt.Sprintf("Job runs on self-hosted runner `%s` and is reachable from %s via %s (workflow_call).", label, strings.Join(ev, ", "), chain)
 			}
-			if g, _ := gate(j, nil); g != "" {
+			if guard != "" {
 				f.Severity = findings.Medium
-				f.Message += " Guarded by " + g + "."
+				f.Message += " Guarded by " + guard + "."
 			}
 			f.Evidence = "runs-on: " + strings.Join(j.RunsOn, ", ")
 			f.Fix = "Use GitHub-hosted or ephemeral runners for workflows outsiders can trigger."
@@ -78,28 +78,46 @@ func untrustedEvents(wf *workflow.Workflow) []string {
 // untrustedReach returns the untrusted events that can reach job j, walking
 // workflow_call edges backwards through local callers. chain is "" when the
 // job's own workflow triggers directly, else "caller.yml -> callee.yml".
-func untrustedReach(cg map[string][]callSite, wf *workflow.Workflow, j *workflow.Job, visiting map[string]bool) ([]string, string) {
+//
+// guard describes the fork/actor gate (see gate) that every untrusted path to
+// the job passes through: the job's own, or one on a caller job up each
+// workflow_call chain. It is "" as soon as one path is unguarded.
+func untrustedReach(cg map[string][]callSite, wf *workflow.Workflow, j *workflow.Job, visiting map[string]bool) (ev []string, chain, guard string) {
 	key := wf.Path + "#" + j.ID
 	if visiting[key] {
-		return nil, "" // cycle guard
+		return nil, "", "" // cycle guard
 	}
 	visiting[key] = true
 	defer delete(visiting, key)
 
-	var ev []string
 	for _, t := range untrustedEvents(wf) {
 		if !excludesEvent(j.If, t) {
 			ev = append(ev, t)
 		}
 	}
-	chain := ""
+	own, _ := gate(j, nil)
+	// Without a gate of its own, the job is guarded only if no event reaches
+	// it directly and every caller path that reaches it is guarded.
+	guarded := own != "" || len(ev) == 0
 	for _, cs := range cg[wf.Path] {
 		if cs.step != nil {
 			continue // composite-action call, not a workflow_call edge
 		}
-		cev, cchain := untrustedReach(cg, cs.caller, cs.job, visiting)
+		cev, cchain, cguard := untrustedReach(cg, cs.caller, cs.job, visiting)
 		for _, t := range cev {
-			if excludesEvent(j.If, t) || slices.Contains(ev, t) {
+			if excludesEvent(j.If, t) {
+				continue
+			}
+			// This caller reaches the job with event t.
+			switch {
+			case cguard == "":
+				guarded = false
+			case guard == "" && strings.Contains(cguard, " on caller job "):
+				guard = cguard
+			case guard == "":
+				guard = cguard + " on caller job `" + path.Base(cs.caller.Path) + " › " + cs.job.ID + "`"
+			}
+			if slices.Contains(ev, t) {
 				continue
 			}
 			ev = append(ev, t)
@@ -112,7 +130,13 @@ func untrustedReach(cg map[string][]callSite, wf *workflow.Workflow, j *workflow
 			}
 		}
 	}
-	return ev, chain
+	switch {
+	case own != "":
+		guard = own
+	case !guarded:
+		guard = ""
+	}
+	return ev, chain, guard
 }
 
 // excludesEvent reports whether the job's `if:` condition keeps `event` from
