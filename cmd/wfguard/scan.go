@@ -216,6 +216,23 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 		targets = []*scanTarget{{name: rr.FullName, repo: repo, remote: rr, errs: errs}}
 	}
 
+	if gh != nil {
+		var repos []string
+		for _, t := range targets {
+			for _, wf := range t.repo.All() {
+				for _, j := range wf.Jobs {
+					repos = append(repos, workflow.ActionRepo(j.Uses))
+					for _, st := range j.Steps {
+						repos = append(repos, workflow.ActionRepo(st.Uses))
+					}
+				}
+			}
+		}
+		if err := gh.PrefetchAdvisories(ctx, nonEmpty(repos)); err != nil {
+			slog.Warn("advisory prefetch failed; falling back to per-action lookups", "err", err)
+		}
+	}
+
 	multi := len(targets) > 1 || f.org != ""
 	var all []findings.Finding
 	var warnings []string
@@ -313,6 +330,16 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 		return errFindings
 	}
 	return nil
+}
+
+func nonEmpty(xs []string) []string {
+	var out []string
+	for _, x := range xs {
+		if x != "" {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func hasCodeowners(r *workflow.Repo) bool {

@@ -79,6 +79,15 @@ func TestAdvisoriesFilterAndMemoize(t *testing.T) {
 	if *calls != 2 { // reviewed + malware, once
 		t.Errorf("advisory API calls = %d, want 2 (memoized)", *calls)
 	}
+	if err := c.PrefetchAdvisories(context.Background(), []string{"O/R", "a/b", "c/d"}); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 4 { // one batched pair for a/b + c/d; o/r already cached
+		t.Errorf("after prefetch calls = %d, want 4", *calls)
+	}
+	if advs, _ := c.Advisories(context.Background(), "a/b"); len(advs) != 0 || *calls != 4 {
+		t.Errorf("prefetched lookup hit the API or returned wrong data")
+	}
 }
 
 func TestReachabilityAndRefs(t *testing.T) {

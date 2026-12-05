@@ -101,11 +101,58 @@ func isNotFound(resp *github.Response, err error) bool {
 var _ rules.Online = (*Client)(nil)
 
 // Advisories returns reviewed and malware GHSA advisories affecting repo in
-// the `actions` ecosystem.
+// the `actions` ecosystem. Call PrefetchAdvisories first when looking up
+// many repositories: it fetches them in batches.
 func (c *Client) Advisories(ctx context.Context, repo string) ([]advisory.Advisory, error) {
+	repo = strings.ToLower(repo)
 	return memoize(c, "adv:"+repo, func() ([]advisory.Advisory, error) {
-		var out []advisory.Advisory
-		for _, typ := range []string{"reviewed", "malware"} {
+		m, err := c.fetchAdvisories(ctx, []string{repo})
+		return m[repo], err
+	})
+}
+
+// PrefetchAdvisories looks up many action repositories with batched
+// requests (the API accepts a list of packages in `affects`) and seeds the
+// memo so later Advisories calls are free.
+func (c *Client) PrefetchAdvisories(ctx context.Context, repos []string) error {
+	var todo []string
+	c.mu.Lock()
+	seen := map[string]bool{}
+	for _, r := range repos {
+		r = strings.ToLower(r)
+		if _, ok := c.memo["adv:"+r]; !ok && !seen[r] {
+			seen[r] = true
+			todo = append(todo, r)
+		}
+	}
+	c.mu.Unlock()
+	for len(todo) > 0 {
+		n := min(len(todo), 50)
+		batch := todo[:n]
+		todo = todo[n:]
+		res, err := c.fetchAdvisories(ctx, batch)
+		if err != nil {
+			return err
+		}
+		c.mu.Lock()
+		for _, r := range batch {
+			c.memo["adv:"+r] = res[r]
+		}
+		c.mu.Unlock()
+	}
+	return nil
+}
+
+func (c *Client) fetchAdvisories(ctx context.Context, repos []string) (map[string][]advisory.Advisory, error) {
+	out := map[string][]advisory.Advisory{}
+	want := map[string]bool{}
+	for _, r := range repos {
+		want[r] = true
+		out[r] = nil
+	}
+	for _, typ := range []string{"reviewed", "malware"} {
+		q := url.Values{"ecosystem": {"actions"}, "affects": {strings.Join(repos, ",")}, "type": {typ}, "per_page": {"100"}}
+		for page := 1; page <= 10; page++ {
 			var raw []struct {
 				GHSA      string  `json:"ghsa_id"`
 				CVE       string  `json:"cve_id"`
@@ -115,40 +162,52 @@ func (c *Client) Advisories(ctx context.Context, repo string) ([]advisory.Adviso
 				Withdrawn *string `json:"withdrawn_at"`
 				Vulns     []struct {
 					Package struct {
-						Ecosystem string `json:"ecosystem"`
-						Name      string `json:"name"`
+						Name string `json:"name"`
 					} `json:"package"`
 					Range   string          `json:"vulnerable_version_range"`
 					Patched json.RawMessage `json:"first_patched_version"`
 				} `json:"vulnerabilities"`
 			}
-			q := url.Values{"ecosystem": {"actions"}, "affects": {repo}, "type": {typ}, "per_page": {"100"}}
-			if _, err := c.getJSON(ctx, "advisories?"+q.Encode(), &raw); err != nil {
+			q.Set("page", fmt.Sprint(page))
+			resp, err := c.getJSON(ctx, "advisories?"+q.Encode(), &raw)
+			if err != nil {
 				return nil, err
 			}
 			for _, a := range raw {
 				if a.Withdrawn != nil {
 					continue
 				}
-				adv := advisory.Advisory{ID: a.GHSA, CVE: a.CVE, Summary: a.Summary, Severity: a.Severity, URL: a.URL}
-				if typ == "malware" {
-					adv.Severity = "critical"
-				}
+				per := map[string]*advisory.Advisory{}
 				for _, v := range a.Vulns {
 					n := strings.ToLower(v.Package.Name)
-					if n != strings.ToLower(repo) && !strings.HasPrefix(n, strings.ToLower(repo)+"/") {
+					repo := n
+					if parts := strings.SplitN(n, "/", 3); len(parts) >= 2 {
+						repo = parts[0] + "/" + parts[1]
+					}
+					if !want[repo] {
 						continue
+					}
+					adv := per[repo]
+					if adv == nil {
+						adv = &advisory.Advisory{ID: a.GHSA, CVE: a.CVE, Summary: a.Summary, Severity: a.Severity, URL: a.URL}
+						if typ == "malware" {
+							adv.Severity = "critical"
+						}
+						per[repo] = adv
 					}
 					adv.Ranges = append(adv.Ranges, v.Range)
 					adv.Patched = append(adv.Patched, patchedVersion(v.Patched))
 				}
-				if len(adv.Ranges) > 0 {
-					out = append(out, adv)
+				for repo, adv := range per {
+					out[repo] = append(out[repo], *adv)
 				}
 			}
+			if resp == nil || resp.NextPage == 0 {
+				break
+			}
 		}
-		return out, nil
-	})
+	}
+	return out, nil
 }
 
 // first_patched_version is a string in the global advisories API but an
