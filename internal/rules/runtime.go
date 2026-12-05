@@ -2,7 +2,9 @@ package rules
 
 import (
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nshekhawat/wfguard/v2/internal/findings"
@@ -33,17 +35,23 @@ func (r SelfHostedRunner) Check(c *Context) []findings.Finding {
 	m := r.Meta()
 	extra := optStrings(c.Opts, m.ID, "labels")
 	var out []findings.Finding
+	cg := callGraph(c.Repo)
 	for _, wf := range c.Repo.Workflows {
-		if !wf.ExternallyTriggerable() {
-			continue
-		}
 		for _, j := range wf.Jobs {
 			label := selfHostedLabel(j.RunsOn, extra)
 			if label == "" {
 				continue
 			}
+			ev, chain := untrustedReach(cg, wf, j, map[string]bool{})
+			if len(ev) == 0 {
+				continue
+			}
 			f := c.New(m, wf, j, nil, j.RunsOnPos)
-			f.Message = fmt.Sprintf("Job runs on self-hosted runner `%s` and the workflow triggers on %s.", label, strings.Join(wf.On.Names(), ", "))
+			if chain == "" {
+				f.Message = fmt.Sprintf("Job runs on self-hosted runner `%s` and the workflow triggers on %s.", label, strings.Join(ev, ", "))
+			} else {
+				f.Message = fmt.Sprintf("Job runs on self-hosted runner `%s` and is reachable from %s via %s (workflow_call).", label, strings.Join(ev, ", "), chain)
+			}
 			if g, _ := gate(j, nil); g != "" {
 				f.Severity = findings.Medium
 				f.Message += " Guarded by " + g + "."
@@ -55,6 +63,91 @@ func (r SelfHostedRunner) Check(c *Context) []findings.Finding {
 	}
 	return out
 }
+
+// untrustedEvents returns wf's triggers that outsiders can start.
+func untrustedEvents(wf *workflow.Workflow) []string {
+	var out []string
+	for _, t := range append(append([]string{}, workflow.PrivilegedUntrusted...), workflow.Unprivileged...) {
+		if wf.On.Has(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// untrustedReach returns the untrusted events that can reach job j, walking
+// workflow_call edges backwards through local callers. chain is "" when the
+// job's own workflow triggers directly, else "caller.yml -> callee.yml".
+func untrustedReach(cg map[string][]callSite, wf *workflow.Workflow, j *workflow.Job, visiting map[string]bool) ([]string, string) {
+	key := wf.Path + "#" + j.ID
+	if visiting[key] {
+		return nil, "" // cycle guard
+	}
+	visiting[key] = true
+	defer delete(visiting, key)
+
+	var ev []string
+	for _, t := range untrustedEvents(wf) {
+		if !excludesEvent(j.If, t) {
+			ev = append(ev, t)
+		}
+	}
+	chain := ""
+	for _, cs := range cg[wf.Path] {
+		if cs.step != nil {
+			continue // composite-action call, not a workflow_call edge
+		}
+		cev, cchain := untrustedReach(cg, cs.caller, cs.job, visiting)
+		for _, t := range cev {
+			if excludesEvent(j.If, t) || slices.Contains(ev, t) {
+				continue
+			}
+			ev = append(ev, t)
+			if chain == "" {
+				if cchain == "" {
+					chain = path.Base(cs.caller.Path) + " -> " + path.Base(wf.Path)
+				} else {
+					chain = cchain + " -> " + path.Base(wf.Path)
+				}
+			}
+		}
+	}
+	return ev, chain
+}
+
+// excludesEvent reports whether the job's `if:` condition keeps `event` from
+// reaching the job. Conditions containing `||` are not analyzed (conservative).
+func excludesEvent(cond, event string) bool {
+	s := workflow.Normalize(cond)
+	if s == "" || strings.Contains(s, "||") {
+		return false
+	}
+	for _, m := range eventNeRe.FindAllStringSubmatch(s, -1) {
+		if m[1] == event {
+			return true // github.event_name != 'event'
+		}
+	}
+	if eqs := eventEqRe.FindAllStringSubmatch(s, -1); len(eqs) > 0 {
+		for _, m := range eqs {
+			if m[1] == event {
+				return false // event explicitly allowed by the == allowlist
+			}
+		}
+		return true
+	}
+	// A branch ref gate only excludes events that run from refs/pull/*/merge;
+	// pull_request_target and workflow_run keep the base-branch ref.
+	if refEqRe.MatchString(s) && slices.Contains(workflow.Unprivileged, event) {
+		return true
+	}
+	return false
+}
+
+var (
+	eventNeRe = regexp.MustCompile(`github\.event_name\s*!=\s*['"]?([a-z_]+)`)
+	eventEqRe = regexp.MustCompile(`github\.event_name\s*==\s*['"]?([a-z_]+)`)
+	refEqRe   = regexp.MustCompile(`github\.ref\s*==\s*['"]?refs/heads/`)
+)
 
 func selfHostedLabel(labels, extra []string) string {
 	for _, l := range labels {

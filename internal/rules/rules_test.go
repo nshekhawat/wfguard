@@ -614,6 +614,27 @@ func TestRunnersAIAndExfil(t *testing.T) {
 	check(t, "self-hosted-runner", []tc{
 		{name: "pr on self-hosted", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    runs-on: [self-hosted, linux]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.High},
 		{name: "push only fine", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 0},
+		{name: "event gate fine", files: map[string]string{wf: `on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  a:
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: [self-hosted]
+    steps: [{run: echo}]
+`}, want: 0},
+		{name: "or gate not trusted", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    if: ${{ github.event_name != 'pull_request' || github.actor == 'x' }}\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.Medium, msg: "triggers on pull_request"},
+		{name: "callee self-hosted via pr caller", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    uses: ./.github/workflows/callee.yml\n", ".github/workflows/callee.yml": "on: workflow_call\njobs:\n  b:\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 1, sev: findings.High, msg: "reachable"},
+		{name: "dispatch caller fine", files: map[string]string{wf: "on: workflow_dispatch\njobs:\n  a:\n    uses: ./.github/workflows/callee.yml\n", ".github/workflows/callee.yml": "on: workflow_call\njobs:\n  b:\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 0},
+		{name: "caller ref gate fine", files: map[string]string{wf: "on: pull_request\njobs:\n  a:\n    if: ${{ github.ref == 'refs/heads/dev' }}\n    uses: ./.github/workflows/callee.yml\n", ".github/workflows/callee.yml": "on: workflow_call\njobs:\n  b:\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 0},
+		{name: "caller event gate fine", files: map[string]string{wf: `on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  a:
+    if: ${{ github.event_name != 'pull_request' }}
+    uses: ./.github/workflows/callee.yml
+`, ".github/workflows/callee.yml": "on: workflow_call\njobs:\n  b:\n    runs-on: [self-hosted]\n    steps: [{run: echo}]\n"}, want: 0},
 	})
 	check(t, "ai-agent-untrusted-input", []tc{
 		{name: "claude on issues with event text", files: map[string]string{wf: `on: issues
