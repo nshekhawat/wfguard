@@ -136,8 +136,8 @@ func buildFixerUserPrompt(req FixRequest) string {
 	fmt.Fprintf(&sb, "File: %s\n\n", req.Path)
 	sb.WriteString("Findings on this file:\n")
 	for _, f := range req.Findings {
-		fmt.Fprintf(&sb, "- [%s] %s @ %s\n  evidence: %s\n  recommended fix: %s\n",
-			f.Severity, f.Kind, f.Location,
+		fmt.Fprintf(&sb, "- [%s] %s @ line %d: %s\n  evidence: %s\n  recommended fix: %s\n",
+			f.Severity, f.RuleID, f.Line, oneLineFix(f.Message, 240),
 			oneLineFix(f.Evidence, 200), oneLineFix(f.Fix, 240))
 	}
 	sb.WriteString("\nOriginal YAML (preserve everything you don't touch):\n")

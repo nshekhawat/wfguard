@@ -1,83 +1,115 @@
-// Package ingest walks a repository and parses its GitHub Actions
-// workflow files into typed structs.
+// Package ingest discovers and parses the GitHub Actions files of a
+// repository: workflows under .github/workflows and every local action.yml.
+//
+// It reads through an fs.FS so the same code serves local directories
+// (os.DirFS) and repositories fetched over the GitHub API (see internal/remote).
 package ingest
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
+	"sort"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/nshekhawat/wfguard/internal/workflow"
 )
 
-// ScanRepo walks repoPath/.github/workflows/ and returns parsed workflows.
-//
-// Files matching *.yml and *.yaml are included. Parse errors on individual
-// files do not abort the whole scan; they are returned as the second value
-// alongside whichever workflows did parse successfully.
-func ScanRepo(repoPath string) ([]*workflow.Workflow, []error) {
-	wfDir := filepath.Join(repoPath, ".github", "workflows")
-	entries, err := os.ReadDir(wfDir)
-	if err != nil {
-		return nil, []error{fmt.Errorf("read workflows dir: %w", err)}
-	}
-
-	var (
-		out  []*workflow.Workflow
-		errs []error
-	)
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml") {
-			continue
-		}
-		full := filepath.Join(wfDir, name)
-		wf, err := parseFile(full)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", name, err))
-			continue
-		}
-		// Make path relative to repo root.
-		if rel, err := filepath.Rel(repoPath, full); err == nil {
-			wf.Path = rel
-		} else {
-			wf.Path = full
-		}
-		out = append(out, wf)
-	}
-	return out, errs
+// NotableFiles are recorded in Repo.Files when present; rules use them for
+// posture checks (lockfile, Dependabot, CODEOWNERS).
+var NotableFiles = []string{
+	".github/workflows/actions.lock",
+	".github/dependabot.yml",
+	".github/dependabot.yaml",
+	".github/CODEOWNERS",
+	"CODEOWNERS",
+	"docs/CODEOWNERS",
 }
 
-func parseFile(path string) (*workflow.Workflow, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+// skipDirs are never descended into when searching for action.yml files.
+var skipDirs = map[string]bool{
+	".git": true, "node_modules": true, "vendor": true, ".venv": true,
+	"venv": true, "dist": true, "build": true, "target": true,
+}
+
+// ScanDir loads the repository rooted at a local directory.
+func ScanDir(root string) (*workflow.Repo, []error) {
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		return nil, []error{fmt.Errorf("%s: not a directory", root)}
 	}
-	var wf workflow.Workflow
-	if err := yaml.Unmarshal(b, &wf); err != nil {
-		return nil, err
-	}
-	if wf.Name == "" {
-		base := filepath.Base(path)
-		wf.Name = strings.TrimSuffix(strings.TrimSuffix(base, ".yml"), ".yaml")
-	}
-	// Backfill index/id metadata that YAML doesn't carry.
-	for jobID, job := range wf.Jobs {
-		if job == nil {
-			continue
-		}
-		job.ID = jobID
-		for i, st := range job.Steps {
-			if st != nil {
-				st.Index = i
+	return Load(os.DirFS(root), root)
+}
+
+// Load discovers workflows and local actions in fsys. Parse errors on
+// individual files are returned alongside whatever did parse.
+func Load(fsys fs.FS, name string) (*workflow.Repo, []error) {
+	repo := &workflow.Repo{Name: name, Files: map[string]bool{}}
+	var errs []error
+
+	// Workflows: GitHub only loads files directly in .github/workflows.
+	if entries, err := fs.ReadDir(fsys, ".github/workflows"); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !isYAML(e.Name()) {
+				continue
 			}
+			p := ".github/workflows/" + e.Name()
+			wf, err := parseFile(fsys, p, workflow.KindWorkflow)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			repo.Workflows = append(repo.Workflows, wf)
 		}
 	}
-	return &wf, nil
+
+	// Local actions anywhere in the tree.
+	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != "." && (skipDirs[d.Name()] || (strings.HasPrefix(d.Name(), ".") && d.Name() != ".github")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		base := path.Base(p)
+		if base != "action.yml" && base != "action.yaml" {
+			return nil
+		}
+		a, err := parseFile(fsys, p, workflow.KindAction)
+		if err != nil {
+			errs = append(errs, err)
+			return nil
+		}
+		repo.Actions = append(repo.Actions, a)
+		return nil
+	})
+
+	for _, f := range NotableFiles {
+		if _, err := fs.Stat(fsys, f); err == nil {
+			repo.Files[f] = true
+		}
+	}
+
+	sort.Slice(repo.Workflows, func(i, j int) bool { return repo.Workflows[i].Path < repo.Workflows[j].Path })
+	sort.Slice(repo.Actions, func(i, j int) bool { return repo.Actions[i].Path < repo.Actions[j].Path })
+	return repo, errs
+}
+
+func parseFile(fsys fs.FS, p string, kind workflow.FileKind) (*workflow.Workflow, error) {
+	b, err := fs.ReadFile(fsys, p)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	wf, err := workflow.Parse(p, b, kind)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	return wf, nil
+}
+
+func isYAML(name string) bool {
+	return strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")
 }

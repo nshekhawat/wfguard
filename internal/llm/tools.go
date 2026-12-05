@@ -1,6 +1,6 @@
 package llm
 
-// ToolDecls returns the seven function-calling declarations the agent
+// ToolDecls returns the function-calling declarations the agent
 // exposes. The shape is backend-neutral; gemini.go and openai.go translate
 // to their respective schemas at request time.
 //
@@ -20,15 +20,14 @@ func ToolDecls() []ToolDecl {
 			},
 		},
 		{
-			Name: "get_workflow",
-			Description: "Returns the parsed structure of one workflow file as JSON: " +
-				"its triggers, jobs, steps, and per-step `uses:` and `run:` content.",
+			Name:        "get_workflow",
+			Description: "Returns one workflow (or local action.yml) file's triggers and its full source with line numbers.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"name": map[string]any{
 						"type":        "string",
-						"description": "Workflow file name relative to .github/workflows/, e.g. 'ci.yml'",
+						"description": "Repo-relative path (e.g. '.github/workflows/ci.yml') or basename",
 					},
 				},
 				"required": []string{"name"},
@@ -79,9 +78,8 @@ func ToolDecls() []ToolDecl {
 		},
 		{
 			Name: "trace_expression_flow",
-			Description: "Lists every step within a workflow where a given GitHub " +
-				"expression appears — as an env var value, an input to an action, or " +
-				"inside a `run:` block. Use this for taint analysis.",
+			Description: "Lists every line (with line numbers) of a workflow where a given " +
+				"expression or string appears. Use this for taint analysis.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -109,16 +107,20 @@ func ToolDecls() []ToolDecl {
 					"severity": map[string]any{
 						"type":        "string",
 						"description": "Severity level",
-						"enum":        []string{"low", "medium", "high", "critical"},
+						"enum":        []string{"info", "low", "medium", "high", "critical"},
 					},
 					"kind": map[string]any{
 						"type": "string",
-						"description": "Finding kind, e.g. 'unpinned-action', 'expression-injection', " +
-							"'pwn-request', 'compromised-action', 'secrets-leak', 'broad-permissions'",
+						"description": "Short kebab-case finding kind, e.g. 'expression-injection', " +
+							"'untrusted-checkout', 'malicious-action-code', 'weak-gate'",
 					},
 					"location": map[string]any{
 						"type":        "string",
-						"description": "file:line, or workflow:job:step path",
+						"description": "Repo-relative file path and line, e.g. '.github/workflows/ci.yml:42'",
+					},
+					"message": map[string]any{
+						"type":        "string",
+						"description": "One or two sentences: what is exploitable and how",
 					},
 					"evidence": map[string]any{
 						"type":        "string",
@@ -129,7 +131,7 @@ func ToolDecls() []ToolDecl {
 						"description": "Concrete remediation (1-3 sentences)",
 					},
 				},
-				"required": []string{"severity", "kind", "location", "evidence", "fix"},
+				"required": []string{"severity", "kind", "location", "message", "fix"},
 			},
 		},
 	}

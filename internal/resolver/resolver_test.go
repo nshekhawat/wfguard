@@ -56,7 +56,7 @@ func TestIsSHA(t *testing.T) {
 		"main",
 		"a1b2c3d4", // too short
 		"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2A", // too long
-		"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1bg", // non-hex
+		"a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1bg",  // non-hex
 	}
 	for _, s := range yes {
 		if !resolver.IsSHA(s) {

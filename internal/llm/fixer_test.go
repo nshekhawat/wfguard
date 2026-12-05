@@ -35,9 +35,10 @@ jobs:
 func sampleFinding() findings.Finding {
 	return findings.Finding{
 		Severity: findings.Critical,
-		Kind:     "pwn-request",
-		Location: ".github/workflows/ci.yml:test:step[0]",
-		Evidence: "checkout of PR HEAD with pull_request_target trigger",
+		RuleID:   "untrusted-checkout",
+		File:     ".github/workflows/ci.yml",
+		Line:     9,
+		Message:  "checkout of PR HEAD with pull_request_target trigger",
 		Fix:      "switch trigger to pull_request",
 		Source:   "rules",
 	}
@@ -189,7 +190,7 @@ func TestFixer_Propose_PassesFindingsAndSourceInPrompt(t *testing.T) {
 	user := gen.requests[0].History[0].Text
 	for _, want := range []string{
 		"File: .github/workflows/ci.yml",
-		"pwn-request",
+		"untrusted-checkout",
 		"on: pull_request_target", // raw source must be present
 	} {
 		if !strings.Contains(user, want) {

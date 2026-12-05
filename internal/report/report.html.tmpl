@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wfguard report — {{.R.Target}}</title>
+<style>
+:root{--bg:#fff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--card:#f6f8fa;--crit:#a40e26;--high:#d1242f;--med:#9a6700;--low:#0969da;--info:#59636e;--ok:#1a7f37}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--line:#3d444d;--card:#151b23;--crit:#ff6a69;--high:#f85149;--med:#d29922;--low:#4493f8;--info:#9198a1;--ok:#3fb950}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:1100px;margin:0 auto;padding:32px 20px}h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:32px 0 12px;border-bottom:1px solid var(--line);padding-bottom:6px}
+.muted{color:var(--muted)}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:20px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}.card b{display:block;font-size:26px;line-height:1.2}
+.sev{display:inline-block;font-weight:600;font-size:11px;letter-spacing:.04em;border-radius:4px;padding:1px 6px;color:#fff}
+.critical{background:var(--crit)}.high{background:var(--high)}.medium{background:var(--med)}.low{background:var(--low)}.info{background:var(--info)}
+.pass{color:var(--ok);font-weight:600}.fail{color:var(--high);font-weight:600}.unknown{color:var(--muted);font-weight:600}
+.f{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:10px 0;background:var(--bg)}.f header{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.f code.loc{color:var(--low)}pre{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 10px;overflow:auto;font-size:12px;margin:8px 0}
+.fix{border-left:3px solid var(--ok);padding-left:10px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600}.filters{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.filters label{cursor:pointer;user-select:none}
+a{color:var(--low)}
+</style>
+</head>
+<body><main>
+<h1>wfguard report</h1>
+<div class="muted">{{.R.Target}} · generated {{.Generated}} · wfguard {{.Version}} · {{if .R.Online}}online{{else}}offline{{end}} mode</div>
+
+<div class="cards">
+  <div class="card"><span class="muted">Findings</span><b>{{len .R.Visible}}</b></div>
+  {{range .Severities}}<div class="card"><span class="sev {{.}}">{{upper (print .)}}</span><b>{{count $.R (print .)}}</b></div>{{end}}
+  {{if gt .R.Repos 1}}<div class="card"><span class="muted">Repositories</span><b>{{.R.Repos}}</b></div>{{end}}
+  <div class="card"><span class="muted">Files</span><b>{{.R.Files}}</b></div>
+  <div class="card"><span class="muted">Suppressed</span><b>{{.R.Suppressed}}</b></div>
+  {{with .R.Inventory}}<div class="card"><span class="muted">References pinned</span><b>{{pct .PinnedRatio}}%</b></div>{{end}}
+</div>
+<div class="muted">Threshold: severity ≥ {{.R.MinSeverity}}, confidence ≥ {{.R.MinConfidence}} ({{.R.Hidden}} below threshold).</div>
+
+{{if .R.Posture}}
+<h2>Settings posture</h2>
+<p class="muted">{{pstat .R.Posture "pass"}} passing · {{pstat .R.Posture "fail"}} failing · {{pstat .R.Posture "unknown"}} unknown</p>
+<table><tr><th>Status</th><th>Severity</th><th>Scope</th><th>Control</th><th>Detail / fix</th></tr>
+{{range .R.Posture}}<tr><td class="{{.Status}}">{{upper (print .Status)}}</td><td><span class="sev {{.Severity}}">{{upper (print .Severity)}}</span></td><td>{{.Scope}}</td><td>{{.Title}}</td><td>{{.Detail}}{{if .Fix}}<br><span class="muted">{{.Fix}}</span>{{end}}</td></tr>
+{{end}}</table>
+{{end}}
+
+<h2>Findings</h2>
+{{if .R.Visible}}
+<div class="filters">{{range .Severities}}<label><input type="checkbox" checked data-sev="{{.}}"> {{title (print .)}}</label>{{end}}</div>
+{{range .R.Visible}}
+<section class="f" data-sev="{{.Severity}}">
+<header><span class="sev {{.Severity}}">{{upper (print .Severity)}}</span><a href="{{docs .RuleID}}"><b>{{.RuleID}}</b></a>
+<code class="loc">{{if .Repo}}{{.Repo}}: {{end}}{{.Location}}</code>{{if .Job}}<span class="muted">{{.Job}}{{if .Step}} › {{.Step}}{{end}}</span>{{end}}
+<span class="muted">confidence {{.Confidence}}{{if ne .Source "rules"}} · {{.Source}}{{end}}</span></header>
+<p>{{.Message}}</p>
+{{if .Evidence}}<pre>{{.Evidence}}</pre>{{end}}
+{{if .Fix}}<p class="fix">{{.Fix}}</p>{{end}}
+</section>
+{{end}}
+{{else}}<p>No findings at or above the threshold.</p>{{end}}
+
+{{with .R.Inventory}}
+<h2>Actions inventory</h2>
+<p class="muted">{{.Repositories}} repositories · {{.Workflows}} workflows · {{.LocalActions}} local actions · {{len .Actions}} distinct remote references · {{pct .PinnedRatio}}% of references pinned</p>
+<table><tr><th>Reference</th><th>Kind</th><th>Pinned</th><th>Uses</th><th>Files</th></tr>
+{{range .Actions}}<tr><td><code>{{.Action}}@{{.Ref}}</code></td><td>{{.Kind}}</td><td class="{{if .Pinned}}pass{{else}}fail{{end}}">{{if .Pinned}}yes{{else}}no{{end}}</td><td>{{.Count}}</td><td class="muted">{{range $i, $f := first 3 .Files}}{{if $i}}, {{end}}{{$f}}{{end}}{{if gt (len .Files) 3}} …{{end}}</td></tr>
+{{end}}</table>
+<h2>Secrets referenced</h2>
+<table><tr><th>Secret</th><th>References</th></tr>{{range .Secrets}}<tr><td><code>{{.Name}}</code></td><td>{{.Count}}</td></tr>{{end}}</table>
+<h2>Runners &amp; triggers</h2>
+<table><tr><th>Runner label</th><th>Jobs</th></tr>{{range .Runners}}<tr><td><code>{{.Name}}</code></td><td>{{.Count}}</td></tr>{{end}}</table>
+<br><table><tr><th>Trigger</th><th>Files</th></tr>{{range .Triggers}}<tr><td><code>{{.Name}}</code></td><td>{{.Count}}</td></tr>{{end}}</table>
+{{end}}
+
+{{if .R.Warnings}}<h2>Warnings</h2><ul>{{range .R.Warnings}}<li>{{.}}</li>{{end}}</ul>{{end}}
+</main>
+<script>
+document.querySelectorAll('.filters input').forEach(function(cb){cb.addEventListener('change',function(){
+  document.querySelectorAll('section.f[data-sev="'+cb.dataset.sev+'"]').forEach(function(s){s.style.display=cb.checked?'':'none'})})});
+</script>
+</body></html>

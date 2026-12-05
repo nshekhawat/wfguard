@@ -49,8 +49,8 @@ func TestSubmitFindingDecl_HasSeverityEnum(t *testing.T) {
 		props := d.Parameters["properties"].(map[string]any)
 		sev := props["severity"].(map[string]any)
 		enum, _ := sev["enum"].([]string)
-		if len(enum) != 4 {
-			t.Errorf("severity enum has %d entries, want 4", len(enum))
+		if len(enum) != 5 {
+			t.Errorf("severity enum has %d entries, want 5", len(enum))
 		}
 		want := map[string]bool{"low": true, "medium": true, "high": true, "critical": true}
 		for _, v := range enum {

@@ -16,12 +16,8 @@ import (
 // terminal is what a user sees when they run `wfguard scan` interactively.
 // Two renderers, one source of truth (Finding).
 type TerminalOptions struct {
-	Color          bool   // emit ANSI escapes; pass false for redirects, file output, or NO_COLOR
-	Width          int    // terminal width in columns; 0 falls back to 80
-	Workflows      int    // workflow count for the summary header
-	Hidden         int    // findings hidden below --min-severity (for the header)
-	Threshold      string // human-readable threshold value, e.g. "high"
-	ExitOnFindings bool   // include the "wfguard will exit 1" footer line
+	Color bool // emit ANSI escapes; pass false for redirects, file output, or NO_COLOR
+	Width int  // terminal width in columns; 0 falls back to 80
 }
 
 // IsTerminal reports whether f is a character device (TTY). Returns false
@@ -43,107 +39,107 @@ func IsTerminal(f *os.File) bool {
 	return (stat.Mode() & os.ModeCharDevice) != 0
 }
 
-// WriteTerminal renders findings as a compact human-friendly report. It
-// reads the same Finding slice WriteMarkdown does; only the formatting is
-// different.
-//
-// Empty findings produce a single-line "No findings." with the hidden
-// count appended when applicable — useful confirmation that the scan ran.
-func WriteTerminal(w io.Writer, fs []findings.Finding, opts TerminalOptions) error {
+// WriteTerminal renders a compact, colored report for interactive use.
+func WriteTerminal(w io.Writer, r *Result, opts TerminalOptions) error {
 	width := opts.Width
 	if width <= 0 {
-		width = 80
+		width = 100
 	}
 	if width > 120 {
-		width = 120 // long lines hurt readability more than they help
+		width = 120
 	}
 	p := palette{enabled: opts.Color}
 	rule := strings.Repeat("─", width)
+	fs := r.Visible
 
-	// ---- header ------------------------------------------------------------
+	scope := fmt.Sprintf("%d file%s", r.Files, plural(r.Files))
+	if r.Repos > 1 {
+		scope = fmt.Sprintf("%d repositories · %s", r.Repos, scope)
+	}
+	mode := "offline"
+	if r.Online {
+		mode = "online"
+	}
+
 	fmt.Fprintln(w, p.dim(rule))
-
 	if len(fs) == 0 {
-		if opts.Workflows > 0 {
-			fmt.Fprintf(w, "  wfguard · %d workflow%s scanned · %s\n",
-				opts.Workflows, plural(opts.Workflows), p.green("no findings"))
-		} else {
-			fmt.Fprintln(w, "  "+p.green("no findings"))
-		}
-		if opts.Hidden > 0 {
-			fmt.Fprintf(w, "  %s\n", p.dim(fmt.Sprintf(
-				"%d finding%s hidden below --min-severity %s",
-				opts.Hidden, plural(opts.Hidden), opts.Threshold)))
-		}
-		fmt.Fprintln(w, p.dim(rule))
-		return nil
+		fmt.Fprintf(w, "  wfguard · %s · %s · %s\n", r.Target, scope, p.green("no findings"))
+	} else {
+		fmt.Fprintf(w, "  wfguard · %s · %s · %d finding%s %s\n", r.Target, scope,
+			len(fs), plural(len(fs)), formatCountSummary(Counts(fs), p))
 	}
-
-	counts := countBySeverity(fs)
-	fmt.Fprintf(w, "  wfguard · %d workflow%s scanned · %d finding%s %s\n",
-		opts.Workflows, plural(opts.Workflows),
-		len(fs), plural(len(fs)), formatCountSummary(counts, p))
-	if opts.Hidden > 0 {
-		fmt.Fprintf(w, "  %s\n", p.dim(fmt.Sprintf(
-			"%d hidden below --min-severity %s", opts.Hidden, opts.Threshold)))
+	var notes []string
+	if h := r.Hidden(); h > 0 {
+		notes = append(notes, fmt.Sprintf("%d below threshold (severity ≥ %s, confidence ≥ %s)", h, r.MinSeverity, r.MinConfidence))
 	}
+	if s := r.Suppressed(); s > 0 {
+		notes = append(notes, fmt.Sprintf("%d suppressed", s))
+	}
+	notes = append(notes, mode)
+	fmt.Fprintf(w, "  %s\n", p.dim(strings.Join(notes, " · ")))
 	fmt.Fprintln(w, p.dim(rule))
-	fmt.Fprintln(w)
 
-	// ---- per-finding -------------------------------------------------------
-	for i, f := range fs {
+	for _, f := range fs {
+		fmt.Fprintln(w)
 		writeFinding(w, f, width, p)
-		if i < len(fs)-1 {
-			fmt.Fprintln(w)
-		}
 	}
-
-	// ---- footer ------------------------------------------------------------
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, p.dim(rule))
-	if opts.ExitOnFindings {
-		fmt.Fprintf(w, "  %d finding%s at or above --min-severity %s — exit 1 (use --soft-fail to suppress)\n",
-			len(fs), plural(len(fs)), opts.Threshold)
+	if len(fs) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, p.dim(rule))
 	}
-	fmt.Fprintln(w, p.dim("  For a full Markdown report, pass: --report markdown -o report.md"))
-	fmt.Fprintln(w, p.dim(rule))
+	for _, warn := range r.Warnings {
+		fmt.Fprintf(w, "  %s %s\n", p.yellow("warning:"), warn)
+	}
+	if r.Failed {
+		fmt.Fprintf(w, "  %s\n", p.red(fmt.Sprintf("failing: findings at or above --fail-on %s (exit 1)", r.FailOn)))
+	}
+	if len(fs) > 0 || len(r.Warnings) > 0 || r.Failed {
+		fmt.Fprintln(w, p.dim("  Rule docs: wfguard rules <id> · machine output: --format json|sarif|markdown|html"))
+		fmt.Fprintln(w, p.dim(rule))
+	}
 	return nil
 }
 
 // writeFinding renders one finding block.
 func writeFinding(w io.Writer, f findings.Finding, width int, p palette) {
-	// Header line: "<SEV>  <kind>     [agent]"
-	sevLabel := strings.ToUpper(string(f.Severity))
-	if sevLabel == "" {
-		sevLabel = "FINDING"
+	sevTag := p.severity(f.Severity, fmt.Sprintf(" %-8s ", strings.ToUpper(string(f.Severity))))
+	head := p.bold(f.RuleID)
+	if f.Confidence != findings.ConfHigh {
+		head += " " + p.dim("("+string(f.Confidence)+" confidence)")
 	}
-	sevTag := p.severity(f.Severity, fmt.Sprintf(" %-8s ", sevLabel))
-	kind := p.bold(f.Kind)
-	if f.Source == "agent" {
-		kind += " " + p.dim("[agent]")
+	if f.Source != "rules" && f.Source != "" {
+		head += " " + p.dim("["+f.Source+"]")
 	}
-	fmt.Fprintf(w, "%s  %s\n", sevTag, kind)
-	fmt.Fprintf(w, "    %s\n", p.dim(f.Location))
-
-	// Evidence: prefix every line with "  > ". Trim leading/trailing blank lines.
-	ev := strings.TrimSpace(f.Evidence)
-	if ev != "" {
+	fmt.Fprintf(w, "%s  %s\n", sevTag, head)
+	loc := f.Location()
+	if f.Repo != "" {
+		loc = f.Repo + ": " + loc
+	}
+	logical := []string{}
+	if f.Job != "" {
+		logical = append(logical, f.Job)
+	}
+	if f.Step != "" {
+		logical = append(logical, f.Step)
+	}
+	if len(logical) > 0 {
+		loc += "  " + strings.Join(logical, " › ")
+	}
+	fmt.Fprintf(w, "    %s\n", p.cyan(loc))
+	for _, line := range wrapWords(f.Message, width-6) {
+		fmt.Fprintf(w, "    %s\n", line)
+	}
+	if ev := strings.TrimSpace(f.Evidence); ev != "" {
 		for _, line := range strings.Split(ev, "\n") {
 			fmt.Fprintf(w, "    %s %s\n", p.dim("│"), line)
 		}
 	}
-
-	// Fix: word-wrapped, lead arrow on the first line.
-	fix := strings.TrimSpace(f.Fix)
-	if fix != "" {
-		lines := wrapWords(fix, width-6)
-		for j, line := range lines {
-			prefix := "    " + p.dim("→") + " "
-			if j > 0 {
-				prefix = "      "
-			}
-			fmt.Fprintln(w, prefix+line)
+	for j, line := range wrapWords(f.Fix, width-6) {
+		prefix := "    " + p.green("→") + " "
+		if j > 0 {
+			prefix = "      "
 		}
+		fmt.Fprintln(w, prefix+line)
 	}
 }
 
@@ -154,15 +150,15 @@ type palette struct {
 }
 
 const (
-	ansiReset    = "\x1b[0m"
-	ansiBold     = "\x1b[1m"
-	ansiDim      = "\x1b[2m"
-	ansiRed      = "\x1b[31m"
+	ansiReset   = "\x1b[0m"
+	ansiBold    = "\x1b[1m"
+	ansiDim     = "\x1b[2m"
+	ansiRed     = "\x1b[31m"
 	ansiYellow  = "\x1b[33m"
-	ansiCyan     = "\x1b[36m"
-	ansiGreen    = "\x1b[32m"
-	ansiBgRed    = "\x1b[41m"
-	ansiWhiteFg  = "\x1b[97m"
+	ansiCyan    = "\x1b[36m"
+	ansiGreen   = "\x1b[32m"
+	ansiBgRed   = "\x1b[41m"
+	ansiWhiteFg = "\x1b[97m"
 )
 
 func (p palette) wrap(code, s string) string {
@@ -172,12 +168,12 @@ func (p palette) wrap(code, s string) string {
 	return code + s + ansiReset
 }
 
-func (p palette) bold(s string)   string { return p.wrap(ansiBold, s) }
-func (p palette) dim(s string)    string { return p.wrap(ansiDim, s) }
-func (p palette) red(s string)    string { return p.wrap(ansiRed+ansiBold, s) }
+func (p palette) bold(s string) string   { return p.wrap(ansiBold, s) }
+func (p palette) dim(s string) string    { return p.wrap(ansiDim, s) }
+func (p palette) red(s string) string    { return p.wrap(ansiRed+ansiBold, s) }
 func (p palette) yellow(s string) string { return p.wrap(ansiYellow+ansiBold, s) }
-func (p palette) cyan(s string)   string { return p.wrap(ansiCyan, s) }
-func (p palette) green(s string)  string { return p.wrap(ansiGreen+ansiBold, s) }
+func (p palette) cyan(s string) string   { return p.wrap(ansiCyan, s) }
+func (p palette) green(s string) string  { return p.wrap(ansiGreen+ansiBold, s) }
 
 // severity returns a padded, colored tag for the severity. Critical gets
 // reverse-video for emphasis; lower severities get foreground color only.
@@ -205,7 +201,7 @@ func countBySeverity(fs []findings.Finding) map[findings.Severity]int {
 
 func formatCountSummary(counts map[findings.Severity]int, p palette) string {
 	parts := make([]string, 0, 4)
-	for _, sev := range []findings.Severity{findings.Critical, findings.High, findings.Medium, findings.Low} {
+	for _, sev := range findings.Severities {
 		n := counts[sev]
 		if n == 0 {
 			continue

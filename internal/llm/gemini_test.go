@@ -2,7 +2,6 @@ package llm
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -71,7 +70,7 @@ func TestRetryDelayFor_PointerWrappedErr(t *testing.T) {
 			{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "10s"},
 		},
 	}
-	wrapped := fmt.Errorf("step 4: generate: %w", apiErr)
+	wrapped := errors.Join(errors.New("step 4: generate"), apiErr)
 	if got := retryDelayFor(wrapped); got != 10*time.Second {
 		t.Errorf("wrapped pointer-APIError -> %v, want 10s", got)
 	}

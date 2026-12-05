@@ -1,274 +1,243 @@
-// Package rules implements the deterministic checks that run before the
-// LLM agent. These are the cheap wins: no API cost, no model latency,
-// table-testable. They produce findings AND a "suspicions" list that
-// seeds the agent's prompt.
+// Package rules implements wfguard's deterministic checks.
+//
+// Every rule declares Meta (stable ID, default severity/confidence, docs,
+// CWE and OpenSSF Scorecard mapping) and a Check over the whole repository,
+// so rules can reason across files (reusable-workflow call graphs, cache
+// sharing between workflows) as well as within one.
 package rules
 
 import (
+	"context"
 	"fmt"
+	"sort"
 	"strings"
 
+	"github.com/nshekhawat/wfguard/internal/advisory"
 	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/resolver"
 	"github.com/nshekhawat/wfguard/internal/workflow"
 )
 
+// Category groups rules in docs and reports.
+type Category string
+
+const (
+	CatInjection   Category = "injection"
+	CatUntrusted   Category = "untrusted-code"
+	CatSupplyChain Category = "supply-chain"
+	CatCredentials Category = "credentials"
+	CatPermissions Category = "permissions"
+	CatRunners     Category = "runners"
+	CatAI          Category = "ai-agents"
+	CatMalicious   Category = "malicious-code"
+	CatConfig      Category = "configuration"
+)
+
+// Meta describes a rule.
+type Meta struct {
+	ID          string
+	Title       string
+	Category    Category
+	Severity    findings.Severity   // default severity
+	Confidence  findings.Confidence // default confidence
+	Summary     string              // one line
+	Description string              // why it matters (markdown)
+	Remediation string              // how to fix (markdown)
+	References  []string
+	CWE         []string // e.g. "CWE-78"
+	Scorecard   string   // related OpenSSF Scorecard check, if any
+	Online      bool     // needs GitHub API access
+	AutoFix     bool     // `wfguard fix` can fix it deterministically
+}
+
 // Rule is one deterministic check.
 type Rule interface {
-	Name() string
-	Check(*workflow.Workflow) []findings.Finding
+	Meta() Meta
+	Check(c *Context) []findings.Finding
 }
 
-// Options controls how the default rule set is configured.
-//
-// TrustedOrgs augments the resolver's built-in well-known-org allowlist for
-// any rule that branches on publisher trust (UnpinnedRule, SecretsExposureRule).
-// Other rules ignore it.
+// Options configures rule behaviour.
 type Options struct {
+	// TrustedOrgs augments the built-in trusted-publisher list.
 	TrustedOrgs []string
+	// Rules holds per-rule options from the config file, keyed by rule ID.
+	Rules map[string]map[string]any
 }
 
-// Default returns the standard rule set with no extra configuration. Useful
-// for tests and callers that don't need the trusted-orgs hook.
-func Default() []Rule {
-	return DefaultWithOptions(Options{})
+// Online is the subset of GitHub API lookups online rules need. Nil when
+// running offline.
+type Online interface {
+	// Advisories returns GHSA advisories for an action repo ("owner/repo").
+	Advisories(ctx context.Context, repo string) ([]advisory.Advisory, error)
+	// CommitReachable reports whether sha is reachable from any branch or
+	// tag of owner/repo (false => impostor commit from a fork).
+	CommitReachable(ctx context.Context, repo, sha string) (bool, error)
+	// TagsForCommit returns the tags of repo pointing at sha.
+	TagsForCommit(ctx context.Context, repo, sha string) ([]string, error)
+	// RepoInfo returns repository metadata (archived etc.).
+	RepoInfo(ctx context.Context, repo string) (RepoInfo, error)
 }
 
-// DefaultWithOptions returns the standard rule set, threading opts through to
-// any rule that honours it.
-func DefaultWithOptions(opts Options) []Rule {
-	return []Rule{
-		UnpinnedRule{TrustedOrgs: opts.TrustedOrgs},
-		PullRequestTargetCheckoutRule{},
-		KnownBadActionRule{KnownBad: DefaultKnownBad()},
-		BroadPermissionsRule{},
-		ExpressionInjectionRule{},
-		SecretsExposureRule{TrustedOrgs: opts.TrustedOrgs},
-		SelfHostedRunnerRule{},
-		ReusableWorkflowInputRule{},
+// RepoInfo is the repository metadata online rules use.
+type RepoInfo struct {
+	Archived bool
+	Exists   bool
+	FullName string // canonical name after redirects
+}
+
+// Context is passed to every rule.
+type Context struct {
+	Ctx         context.Context
+	Repo        *workflow.Repo
+	Opts        Options
+	Compromised *advisory.DB
+	Online      Online // nil when offline
+}
+
+// All returns every built-in rule, sorted by ID.
+func All() []Rule {
+	rs := []Rule{
+		ExpressionInjection{},
+		GitHubEnvInjection{},
+		InputInjection{},
+		UntrustedCheckout{},
+		ArtifactPoisoning{},
+		CachePoisoning{},
+		BotConditions{},
+		UnsoundCondition{},
+		ExcessivePermissions{},
+		SecretsInherit{},
+		OverprovisionedSecrets{},
+		SecretsExposure{},
+		UnprotectedPublish{},
+		LongLivedPublishToken{},
+		Artipacked{},
+		InsecureCommands{},
+		UnpinnedAction{},
+		CompromisedAction{},
+		KnownVulnerableAction{},
+		ImpostorCommit{},
+		ArchivedAction{},
+		UnpinnedImage{},
+		RemoteScriptExecution{},
+		MissingLockfile{},
+		SelfHostedRunner{},
+		AIAgentUntrustedInput{},
+		SuspiciousExfiltration{},
 	}
+	sort.Slice(rs, func(i, j int) bool { return rs[i].Meta().ID < rs[j].Meta().ID })
+	return rs
 }
 
-// Run executes all rules against the workflow and returns the union of
-// their findings.
-func Run(rs []Rule, wf *workflow.Workflow) []findings.Finding {
+// ByID returns the rule with the given ID, or nil.
+func ByID(id string) Rule {
+	for _, r := range All() {
+		if r.Meta().ID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+// Run executes rules over c.Repo, skipping online rules when c.Online is nil.
+func Run(c *Context, rs []Rule) []findings.Finding {
 	var out []findings.Finding
 	for _, r := range rs {
-		out = append(out, r.Check(wf)...)
-	}
-	return out
-}
-
-// ---- UnpinnedRule ----------------------------------------------------------
-
-// UnpinnedRule flags `uses:` references on a mutable ref (tag or branch) —
-// but only when the publisher isn't on the trusted-orgs allowlist, OR the
-// action has been compromised before. Pinning SHAs everywhere is the
-// OpenSSF recommendation; in practice it produces overwhelming noise on
-// real repos because most `actions/*` and similarly trusted refs are fine.
-// We focus on the cases where pinning actually buys you something.
-//
-// TrustedOrgs augments the built-in well-known-org allowlist with
-// user-supplied org names (e.g. the scanning org itself, internal vendors).
-type UnpinnedRule struct {
-	TrustedOrgs []string
-}
-
-func (UnpinnedRule) Name() string { return "unpinned-action" }
-
-func (r UnpinnedRule) Check(wf *workflow.Workflow) []findings.Finding {
-	knownBad := DefaultKnownBad()
-	var out []findings.Finding
-	for _, job := range wf.Jobs {
-		if job == nil {
+		if r.Meta().Online && c.Online == nil {
 			continue
 		}
-		for _, st := range job.Steps {
-			if st == nil || !st.IsUses() {
-				continue
-			}
-			owner, repo, _, ref, err := resolver.ParseUses(st.Uses)
-			if err != nil {
-				continue // malformed uses; not our concern here
-			}
-			if resolver.IsSHA(ref) {
-				continue
-			}
-
-			full := owner + "/" + repo
-			_, isCompromisedHistory := knownBad[full]
-			if resolver.IsTrustedOrg(owner, r.TrustedOrgs) && !isCompromisedHistory {
-				// Trusted publisher with no incident history — silence the
-				// hygiene noise. Users who want it can lower --min-severity.
-				continue
-			}
-
-			fix := fmt.Sprintf("Action is from an unverified publisher (%s); pin to a commit SHA so a tag mutation can't silently swap in malicious code. Replace @%s with the 40-char SHA of the desired release.", full, ref)
-			if isCompromisedHistory {
-				fix = fmt.Sprintf("%s has been compromised in the past — pin to a known-good post-incident SHA, not a tag. Replace @%s.", full, ref)
-			}
-
-			out = append(out, findings.Finding{
-				Severity: findings.Medium,
-				Kind:     "unpinned-action",
-				Location: fmt.Sprintf("%s:%s:step[%d]", wf.Path, job.ID, st.Index),
-				Evidence: fmt.Sprintf("uses: %s", st.Uses),
-				Fix:      fix,
-				Source:   "rules",
-			})
-		}
+		out = append(out, r.Check(c)...)
 	}
 	return out
 }
 
-// ---- PullRequestTargetCheckoutRule ----------------------------------------
+// New builds a finding for meta m at a location. job/step may be nil.
+func (c *Context) New(m Meta, wf *workflow.Workflow, job *workflow.Job, st *workflow.Step, p workflow.Pos) findings.Finding {
+	f := findings.Finding{
+		RuleID:     m.ID,
+		Title:      m.Title,
+		Severity:   m.Severity,
+		Confidence: m.Confidence,
+		File:       wf.Path,
+		Line:       p.Line,
+		Column:     p.Col,
+		Source:     "rules",
+	}
+	if m.Online {
+		f.Source = "online"
+	}
+	if job != nil && job.ID != "(composite)" {
+		f.Job = job.ID
+	}
+	if st != nil {
+		f.Step = StepLabel(st)
+		if !p.Valid() {
+			f.Line, f.Column = st.Pos.Line, st.Pos.Col
+		}
+	} else if job != nil && !p.Valid() {
+		f.Line, f.Column = job.Pos.Line, job.Pos.Col
+	}
+	return f
+}
 
-// PullRequestTargetCheckoutRule flags the pwn-request pattern: a workflow
-// triggered by `pull_request_target` that also checks out the PR's HEAD ref.
-type PullRequestTargetCheckoutRule struct{}
+// StepLabel renders "step 3 (Checkout)".
+func StepLabel(st *workflow.Step) string {
+	if l := st.Label(); l != "" {
+		return fmt.Sprintf("step %d (%s)", st.Index+1, l)
+	}
+	return fmt.Sprintf("step %d", st.Index+1)
+}
 
-func (PullRequestTargetCheckoutRule) Name() string { return "pwn-request" }
+// forEachStep calls fn for every step of every job of every workflow and
+// local action in the repo.
+func forEachStep(r *workflow.Repo, fn func(wf *workflow.Workflow, j *workflow.Job, st *workflow.Step)) {
+	for _, wf := range r.All() {
+		for _, j := range wf.Jobs {
+			for _, st := range j.Steps {
+				fn(wf, j, st)
+			}
+		}
+	}
+}
 
-func (PullRequestTargetCheckoutRule) Check(wf *workflow.Workflow) []findings.Finding {
-	if !triggersInclude(wf.On, "pull_request_target") {
+// excerpt collapses s to one line of at most n chars.
+func excerpt(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}
+
+// sourceLine returns the trimmed source line at p, for evidence.
+func sourceLine(wf *workflow.Workflow, p workflow.Pos) string {
+	return strings.TrimSpace(wf.Line(p.Line))
+}
+
+func optBool(o Options, rule, key string, def bool) bool {
+	if m := o.Rules[rule]; m != nil {
+		if v, ok := m[key].(bool); ok {
+			return v
+		}
+	}
+	return def
+}
+
+func optStrings(o Options, rule, key string) []string {
+	m := o.Rules[rule]
+	if m == nil {
 		return nil
 	}
-	var out []findings.Finding
-	for _, job := range wf.Jobs {
-		if job == nil {
-			continue
-		}
-		for _, st := range job.Steps {
-			if st == nil || !st.IsUses() {
-				continue
-			}
-			if !strings.HasPrefix(st.Uses, "actions/checkout@") {
-				continue
-			}
-			withRef, _ := st.With["ref"].(string)
-			if withRef == "" {
-				continue
-			}
-			if strings.Contains(withRef, "github.event.pull_request.head") ||
-				strings.Contains(withRef, "github.event.pull_request.head.sha") ||
-				strings.Contains(withRef, "github.event.pull_request.head.ref") ||
-				strings.Contains(withRef, "github.head_ref") {
-				out = append(out, findings.Finding{
-					Severity: findings.Critical,
-					Kind:     "pwn-request",
-					Location: fmt.Sprintf("%s:%s:step[%d]", wf.Path, job.ID, st.Index),
-					Evidence: fmt.Sprintf("on: pull_request_target\n%s\n  with:\n    ref: %s",
-						"uses: "+st.Uses, withRef),
-					Fix: "Either switch the trigger to `pull_request` (which sandboxes secrets) " +
-						"or remove the explicit checkout of the PR HEAD. If you need both untrusted " +
-						"code AND secrets, run the privileged step in a separate workflow gated by a " +
-						"label or approval.",
-					Source: "rules",
-				})
-			}
-		}
-	}
-	return out
-}
-
-// ---- KnownBadActionRule ---------------------------------------------------
-
-// KnownBadActionRule flags references to actions known to have been
-// compromised at some point in their history.
-type KnownBadActionRule struct {
-	// KnownBad maps "owner/repo" to a human-readable advisory note.
-	KnownBad map[string]string
-}
-
-func (KnownBadActionRule) Name() string { return "compromised-action" }
-
-func (r KnownBadActionRule) Check(wf *workflow.Workflow) []findings.Finding {
-	var out []findings.Finding
-	for _, job := range wf.Jobs {
-		if job == nil {
-			continue
-		}
-		for _, st := range job.Steps {
-			if st == nil || !st.IsUses() {
-				continue
-			}
-			owner, repo, _, _, err := resolver.ParseUses(st.Uses)
-			if err != nil {
-				continue
-			}
-			full := owner + "/" + repo
-			note, ok := r.KnownBad[full]
-			if !ok {
-				continue
-			}
-			out = append(out, findings.Finding{
-				Severity: findings.High,
-				Kind:     "compromised-action",
-				Location: fmt.Sprintf("%s:%s:step[%d]", wf.Path, job.ID, st.Index),
-				Evidence: fmt.Sprintf("uses: %s\n# %s", st.Uses, note),
-				Fix: "Audit which version is in use. If it falls within the compromised " +
-					"window, rotate any secrets that were in scope and pin to a known-good SHA " +
-					"published after the incident was resolved.",
-				Source: "rules",
-			})
-		}
-	}
-	return out
-}
-
-// ---- BroadPermissionsRule -------------------------------------------------
-
-// BroadPermissionsRule flags workflows with permissions: write-all or no
-// permissions block at all.
-type BroadPermissionsRule struct{}
-
-func (BroadPermissionsRule) Name() string { return "broad-permissions" }
-
-func (BroadPermissionsRule) Check(wf *workflow.Workflow) []findings.Finding {
-	var sev findings.Severity
-	var note string
-	switch v := wf.Permissions.(type) {
-	case nil:
-		sev = findings.Low
-		note = "no `permissions:` block; defaults grant write to GITHUB_TOKEN on push events"
-	case string:
-		if v == "write-all" {
-			sev = findings.Medium
-			note = "`permissions: write-all` grants the full set of token permissions"
-		} else {
-			return nil
-		}
-	default:
-		return nil
-	}
-	return []findings.Finding{{
-		Severity: sev,
-		Kind:     "broad-permissions",
-		Location: fmt.Sprintf("%s:permissions", wf.Path),
-		Evidence: note,
-		Fix: "Declare a minimal top-level `permissions:` block; grant only the scopes the " +
-			"workflow actually needs (e.g. `contents: read`).",
-		Source: "rules",
-	}}
-}
-
-// ---- helpers --------------------------------------------------------------
-
-// triggersInclude reports whether the parsed `on:` value mentions the
-// given trigger name.
-func triggersInclude(on any, trigger string) bool {
-	switch v := on.(type) {
-	case string:
-		return v == trigger
+	switch v := m[key].(type) {
 	case []any:
+		var out []string
 		for _, x := range v {
-			if s, ok := x.(string); ok && s == trigger {
-				return true
+			if s, ok := x.(string); ok {
+				out = append(out, s)
 			}
 		}
-	case map[string]any:
-		_, ok := v[trigger]
-		return ok
+		return out
+	case []string:
+		return v
 	}
-	return false
+	return nil
 }

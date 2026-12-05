@@ -1,0 +1,70 @@
+[
+  {
+    "repo": "tj-actions/changed-files",
+    "date": "2025-03-14",
+    "summary": "All tags were repointed to a commit that dumped runner memory (including secrets) into workflow logs (CVE-2025-30066).",
+    "bad_commits": ["0e58ed8671d6b60d0890c21b07f8835ace038e67"],
+    "fixed_in": "v46.0.1",
+    "url": "https://github.com/advisories/GHSA-mrrh-fwg8-r2c3"
+  },
+  {
+    "repo": "reviewdog/action-setup",
+    "date": "2025-03-11",
+    "summary": "The v1 tag was repointed to a commit that dumped runner secrets into logs (CVE-2025-30154); composite reviewdog/* actions that use action-setup@v1 were affected transitively.",
+    "url": "https://nesbitt.io/2026/05/25/github-actions-security-in-python-packages.html"
+  },
+  {
+    "repo": "aquasecurity/trivy-action",
+    "date": "2026-03-19",
+    "summary": "Tags were force-pushed to a credential-stealing commit after incompletely rotated credentials were reused (CVE-2026-33634).",
+    "url": "https://www.aquasec.com/blog/trivy-supply-chain-attack-what-you-need-to-know/"
+  },
+  {
+    "repo": "aquasecurity/setup-trivy",
+    "date": "2026-03-19",
+    "summary": "Tags were force-pushed to a credential-stealing commit in the same incident as trivy-action.",
+    "url": "https://www.aquasec.com/blog/trivy-supply-chain-attack-what-you-need-to-know/"
+  },
+  {
+    "repo": "checkmarx/kics-github-action",
+    "date": "2026-03-23",
+    "summary": "A compromised service account force-pushed tags to malicious commits (repeated 2026-04-22).",
+    "url": "https://checkmarx.com/blog/ongoing-security-updates/"
+  },
+  {
+    "repo": "checkmarx/ast-github-action",
+    "date": "2026-03-23",
+    "summary": "A compromised service account force-pushed tags to malicious commits (repeated 2026-04-22).",
+    "url": "https://checkmarx.com/blog/ongoing-security-updates/"
+  },
+  {
+    "repo": "xygeni/xygeni-action",
+    "date": "2026-03-03",
+    "summary": "The v5 tag was moved to a backdoored commit that only existed in an unmerged PR (CVE-2026-31976).",
+    "url": "https://www.stepsecurity.io/blog/xygeni-action-compromised-c2-reverse-shell-backdoor-injected-via-tag-poisoning"
+  },
+  {
+    "repo": "actions-cool/issues-helper",
+    "date": "2026-05-17",
+    "summary": "All tags were moved to an impostor commit.",
+    "url": "https://thehackernews.com/2026/05/github-actions-supply-chain-attack.html"
+  },
+  {
+    "repo": "actions-cool/maintain-one-comment",
+    "date": "2026-05-17",
+    "summary": "All tags were moved to an impostor commit.",
+    "url": "https://thehackernews.com/2026/05/github-actions-supply-chain-attack.html"
+  },
+  {
+    "repo": "codfish/semantic-release-action",
+    "date": "2026-06-24",
+    "summary": "Tags were poisoned with a worm payload.",
+    "url": "https://www.stepsecurity.io/incidents"
+  },
+  {
+    "repo": "simonecorsi/mawesome",
+    "date": "2026-06-24",
+    "summary": "Tags were poisoned with a worm payload.",
+    "url": "https://www.stepsecurity.io/incidents"
+  }
+]
