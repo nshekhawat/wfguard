@@ -41,14 +41,14 @@ func bindLLMFlags(fl *pflag.FlagSet, f *llmFlags) {
 }
 
 func (f llmFlags) spec() (llm.GeneratorSpec, string, error) {
-	backend := firstNonEmpty(f.backend, os.Getenv("WFGUARD_LLM_BACKEND"), os.Getenv("WFGUARD_BACKEND"), string(llm.BackendOpenAI))
-	model := firstNonEmpty(f.model, os.Getenv("WFGUARD_LLM_MODEL"), os.Getenv("WFGUARD_MODEL"))
+	backend := firstNonEmpty(f.backend, os.Getenv("WFGUARD_LLM_BACKEND"), string(llm.BackendOpenAI))
+	model := firstNonEmpty(f.model, os.Getenv("WFGUARD_LLM_MODEL"))
 	if model == "" {
 		return llm.GeneratorSpec{}, "", fmt.Errorf("no model configured: pass --llm-model or set WFGUARD_LLM_MODEL")
 	}
 	spec := llm.GeneratorSpec{
 		Backend:       llm.Backend(backend),
-		OpenAIBaseURL: firstNonEmpty(f.baseURL, os.Getenv("WFGUARD_LLM_BASE_URL"), os.Getenv("WFGUARD_OPENAI_BASE_URL"), llm.DefaultOpenAIBaseURL),
+		OpenAIBaseURL: firstNonEmpty(f.baseURL, os.Getenv("WFGUARD_LLM_BASE_URL"), llm.DefaultOpenAIBaseURL),
 		OpenAIAPIKey:  firstNonEmpty(f.apiKey, os.Getenv("WFGUARD_LLM_API_KEY"), os.Getenv("OPENAI_API_KEY")),
 		GeminiAPIKey:  firstNonEmpty(f.apiKey, os.Getenv("WFGUARD_LLM_API_KEY"), os.Getenv("GEMINI_API_KEY")),
 	}

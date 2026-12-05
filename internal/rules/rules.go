@@ -81,7 +81,11 @@ type Online interface {
 type RepoInfo struct {
 	Archived bool
 	Exists   bool
-	FullName string // canonical name after redirects
+	// OwnerExists is only meaningful when Exists is false: it tells a
+	// vanished owner (the name can be re-registered) from a repository that
+	// is deleted, private, or not visible to the token.
+	OwnerExists bool
+	FullName    string // canonical name after redirects
 }
 
 // Context is passed to every rule.
@@ -91,6 +95,31 @@ type Context struct {
 	Opts        Options
 	Compromised *advisory.DB
 	Online      Online // nil when offline
+
+	onlineErrs map[string]string
+}
+
+// OnlineError records that an online check could not run, so the report can
+// say so instead of silently presenting an incomplete result as clean.
+func (c *Context) OnlineError(rule string, err error) {
+	if err == nil {
+		return
+	}
+	if c.onlineErrs == nil {
+		c.onlineErrs = map[string]string{}
+	}
+	if _, ok := c.onlineErrs[rule]; !ok {
+		c.onlineErrs[rule] = err.Error()
+	}
+}
+
+// Warnings returns one message per rule whose online checks failed.
+func (c *Context) Warnings() []string {
+	var out []string
+	for _, rule := range workflow.SortedKeys(c.onlineErrs) {
+		out = append(out, fmt.Sprintf("online check %s was incomplete: %s", rule, c.onlineErrs[rule]))
+	}
+	return out
 }
 
 // All returns every built-in rule, sorted by ID.
@@ -170,6 +199,9 @@ func (c *Context) New(m Meta, wf *workflow.Workflow, job *workflow.Job, st *work
 	}
 	if st != nil {
 		f.Step = StepLabel(st)
+		if f.StepKey = st.Label(); f.StepKey == "" {
+			f.StepKey = "-"
+		}
 		if !p.Valid() {
 			f.Line, f.Column = st.Pos.Line, st.Pos.Col
 		}

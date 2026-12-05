@@ -151,3 +151,43 @@ func TestRulesMarkdownCoversAllRules(t *testing.T) {
 		t.Errorf("rules doc incomplete")
 	}
 }
+
+// A workflow that cannot be parsed was not scanned; that must not look like
+// a clean result.
+func TestUnparsableWorkflowIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, ".github", "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wfDir, "broken.yml"), []byte("on: pull_request_target\njobs:\n  a:\n\truns-on: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := runScan(context.Background(), &out, dir, scanFlagsFor("github"))
+	if err == nil || errors.Is(err, errFindings) || !strings.Contains(err.Error(), "could not be parsed") {
+		t.Fatalf("want a parse error, got %v", err)
+	}
+	if !strings.Contains(out.String(), "::warning title=wfguard::parse error") {
+		t.Errorf("warning not emitted as an annotation:\n%s", out.String())
+	}
+	f := scanFlagsFor("github")
+	f.failOn = "none"
+	if err := runScan(context.Background(), &out, dir, f); err != nil {
+		t.Fatalf("--fail-on none should tolerate parse errors, got %v", err)
+	}
+}
+
+func TestEnvFileArg(t *testing.T) {
+	t.Setenv("WFGUARD_ENV_FILE", "")
+	for args, want := range map[string]string{
+		"scan .":                  "",
+		"--env-file x.env scan .": "x.env",
+		"scan --env-file=y.env .": "y.env",
+		"scan . -- --env-file z":  "",
+	} {
+		if got := envFileArg(strings.Fields(args)); got != want {
+			t.Errorf("envFileArg(%q) = %q, want %q", args, got, want)
+		}
+	}
+}

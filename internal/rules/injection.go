@@ -80,8 +80,13 @@ func (r ExpressionInjection) Check(c *Context) []findings.Finding {
 		for _, s := range codeSinks(wf, st) {
 			for _, e := range workflow.Expressions(s.Text) {
 				ctx, ok := workflow.UntrustedContext(e.Text)
+				via := ""
 				if !ok {
-					continue
+					// ${{ env.X }} is expanded before the shell runs, so it
+					// injects just the same when X holds untrusted data.
+					if via, ctx, ok = taintedEnvRef(st, e.Text); !ok {
+						continue
+					}
 				}
 				f := c.New(m, wf, j, st, s.At(e.Offset))
 				f.Severity = base
@@ -89,6 +94,10 @@ func (r ExpressionInjection) Check(c *Context) []findings.Finding {
 				f.Message = fmt.Sprintf("`%s` is attacker-controlled and expanded directly into `%s`.", ctx, s.What)
 				f.Evidence = sourceLine(wf, workflow.Pos{Line: f.Line})
 				f.Fix = fmt.Sprintf("Move `${{ %s }}` into the step's `env:` and reference it as a quoted shell variable.", e.Text)
+				if via != "" {
+					f.Message = fmt.Sprintf("`${{ env.%s }}` holds attacker-controlled `%s` and is expanded directly into `%s`.", via, ctx, s.What)
+					f.Fix = fmt.Sprintf("Reference the variable through the shell (`\"$%s\"`) instead of `${{ env.%s }}`.", via, via)
+				}
 				if g, _ := gate(j, st); g != "" {
 					f.Severity = f.Severity.Lower()
 					f.Message += " Guarded by " + g + ", which limits who can trigger it."
@@ -124,6 +133,23 @@ func (r ExpressionInjection) Check(c *Context) []findings.Finding {
 		}
 	})
 	return out
+}
+
+var envRefRe = regexp.MustCompile(`\benv\.([a-z0-9_]+)`)
+
+// taintedEnvRef reports whether expr reads an env variable (visible to st)
+// whose value is an attacker-controlled expression.
+func taintedEnvRef(st *workflow.Step, expr string) (name, ctx string, ok bool) {
+	for _, m := range envRefRe.FindAllStringSubmatch(workflow.Normalize(expr), -1) {
+		for _, kv := range st.VisibleEnv() {
+			if strings.EqualFold(kv.Key, m[1]) {
+				if ctx, ok := untrustedIn(kv.Value); ok {
+					return kv.Key, ctx, true
+				}
+			}
+		}
+	}
+	return "", "", false
 }
 
 func untrustedIn(s string) (string, bool) {

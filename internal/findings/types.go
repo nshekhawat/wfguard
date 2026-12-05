@@ -159,6 +159,9 @@ type Finding struct {
 	// Discriminator distinguishes otherwise-identical findings on the same
 	// line (e.g. two different untrusted expressions). Part of the fingerprint.
 	Discriminator string `json:"-"`
+	// StepKey identifies the step for fingerprinting without its position:
+	// the step's name or id, or "-" for an unnamed step.
+	StepKey string `json:"-"`
 
 	// Suppressed is set (with the reason) when an ignore/baseline matched.
 	Suppressed       bool   `json:"suppressed,omitempty"`
@@ -191,7 +194,14 @@ func (f Finding) Logical() string {
 func (f Finding) ComputeFingerprint() string {
 	h := sha256.New()
 	ev := strings.Join(strings.Fields(f.Evidence), " ")
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s", f.RuleID, f.Repo, f.File, f.Job, f.Step, ev, f.Discriminator)
+	// StepKey (the step's name or id) is used instead of the display label,
+	// which contains the step's position: inserting an unrelated step must
+	// not change the fingerprint of the findings below it.
+	step := f.StepKey
+	if step == "" {
+		step = f.Step
+	}
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s", f.RuleID, f.Repo, f.File, f.Job, step, ev, f.Discriminator)
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -201,11 +211,15 @@ type Accumulator struct {
 	mu   sync.Mutex
 	seen map[string]int
 	all  []Finding
+	// occ lists, per base fingerprint, the locations already seen, so that
+	// identical findings in different places (two copies of the same
+	// unnamed step) get distinct, order-stable fingerprints.
+	occ map[string][]string
 }
 
 // NewAccumulator returns an empty Accumulator.
 func NewAccumulator() *Accumulator {
-	return &Accumulator{seen: map[string]int{}}
+	return &Accumulator{seen: map[string]int{}, occ: map[string][]string{}}
 }
 
 // Add stores f unless an identical finding exists. When duplicates differ
@@ -219,6 +233,23 @@ func (a *Accumulator) Add(f Finding) bool {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if f.StepKey != "" { // computed by the engine: disambiguate by occurrence
+		base, loc := f.Fingerprint, fmt.Sprintf("%d:%d", f.Line, f.Column)
+		n := -1
+		for i, l := range a.occ[base] {
+			if l == loc {
+				n = i
+			}
+		}
+		if n < 0 {
+			n = len(a.occ[base])
+			a.occ[base] = append(a.occ[base], loc)
+		}
+		if n > 0 {
+			sum := sha256.Sum256([]byte(fmt.Sprintf("%s#%d", base, n)))
+			f.Fingerprint = hex.EncodeToString(sum[:])[:32]
+		}
+	}
 	if i, ok := a.seen[f.Fingerprint]; ok {
 		if f.Severity.Order() > a.all[i].Severity.Order() {
 			a.all[i] = f

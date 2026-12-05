@@ -14,6 +14,7 @@ import (
 
 const goodSHA = "1111111111111111111111111111111111111111"
 const forkSHA = "2222222222222222222222222222222222222222"
+const branchSHA = "3333333333333333333333333333333333333333"
 
 func server(t *testing.T) (*Client, *int) {
 	t.Helper()
@@ -40,8 +41,25 @@ func server(t *testing.T) (*Client, *int) {
 	mux.HandleFunc("/api/v3/repos/o/r/tags", func(w http.ResponseWriter, r *http.Request) {
 		js(w, []map[string]any{{"name": "v1.2.3", "commit": map[string]string{"sha": goodSHA}}, {"name": "v1", "commit": map[string]string{"sha": goodSHA}}})
 	})
+	mux.HandleFunc("/api/v3/repos/o/r/branches", func(w http.ResponseWriter, r *http.Request) {
+		js(w, []map[string]string{{"name": "main"}, {"name": "feature"}, {"name": "releases/v2"}})
+	})
 	mux.HandleFunc("/api/v3/repos/o/r/compare/", func(w http.ResponseWriter, r *http.Request) {
+		// branchSHA is an ancestor of releases/v2 only.
+		if strings.HasSuffix(r.URL.Path, "releases/v2..."+branchSHA) || strings.HasSuffix(r.URL.Path, "releases%2Fv2..."+branchSHA) {
+			js(w, map[string]string{"status": "behind"})
+			return
+		}
 		js(w, map[string]string{"status": "diverged"})
+	})
+	mux.HandleFunc("/api/v3/users/gone", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	})
+	mux.HandleFunc("/api/v3/users/o", func(w http.ResponseWriter, r *http.Request) {
+		js(w, map[string]string{"login": "o"})
+	})
+	mux.HandleFunc("/api/v3/repos/o/private", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	})
 	mux.HandleFunc("/api/v3/repos/o/r/commits/v1", func(w http.ResponseWriter, r *http.Request) {
 		js(w, map[string]string{"sha": goodSHA})
@@ -103,9 +121,16 @@ func TestReachabilityAndRefs(t *testing.T) {
 	if err != nil || sha != goodSHA || ver != "v1.2.3" {
 		t.Errorf("ResolveRef = %s %s %v", sha, ver, err)
 	}
+	if ok, err := c.CommitReachable(ctx, "o/r", branchSHA); err != nil || !ok {
+		t.Errorf("commit on a non-default branch should be reachable: %v %v", ok, err)
+	}
 	info, err := c.RepoInfo(ctx, "gone/away")
-	if err != nil || info.Exists {
-		t.Errorf("missing repo: %+v %v", info, err)
+	if err != nil || info.Exists || info.OwnerExists {
+		t.Errorf("missing owner: %+v %v", info, err)
+	}
+	info, err = c.RepoInfo(ctx, "o/private")
+	if err != nil || info.Exists || !info.OwnerExists {
+		t.Errorf("invisible repo of an existing owner: %+v %v", info, err)
 	}
 }
 

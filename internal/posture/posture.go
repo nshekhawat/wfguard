@@ -109,7 +109,7 @@ func (c *Checker) Repo(ctx context.Context, owner, repo, defaultBranch string, h
 	var fork struct {
 		ApprovalPolicy string `json:"approval_policy"`
 	}
-	if code, err := c.getJSON(ctx, "repos/"+scope+"/actions/permissions/fork-pr-contributor-approval", &fork); err == nil {
+	if _, err := c.getJSON(ctx, "repos/"+scope+"/actions/permissions/fork-pr-contributor-approval", &fork); err == nil {
 		ck := Check{ID: "fork-pr-approval", Scope: scope, Title: "Approval for fork PR workflows", Severity: findings.Medium}
 		if fork.ApprovalPolicy == "all_external_contributors" {
 			ck.Status, ck.Detail = Pass, "All outside contributors need approval."
@@ -118,7 +118,9 @@ func (c *Checker) Repo(ctx context.Context, owner, repo, defaultBranch string, h
 			ck.Fix = "Require approval for all external contributors (Settings → Actions → General)."
 		}
 		out = append(out, ck)
-	} else if code != http.StatusNotFound {
+	} else {
+		// A 404 means the setting is not exposed here (older GHES, private
+		// repository): that is still "unknown", not "absent".
 		out = append(out, unknown("fork-pr-approval", scope, "Approval for fork PR workflows", findings.Medium, err))
 	}
 
@@ -141,11 +143,19 @@ func (c *Checker) Repo(ctx context.Context, owner, repo, defaultBranch string, h
 				var bp struct {
 					RequiredPullRequestReviews *struct{} `json:"required_pull_request_reviews"`
 				}
-				if _, err := c.getJSON(ctx, fmt.Sprintf("repos/%s/branches/%s/protection", scope, defaultBranch), &bp); err == nil && bp.RequiredPullRequestReviews != nil {
+				code, err := c.getJSON(ctx, fmt.Sprintf("repos/%s/branches/%s/protection", scope, defaultBranch), &bp)
+				switch {
+				case err == nil && bp.RequiredPullRequestReviews != nil:
 					hasPR = true
+				case err != nil && code != http.StatusNotFound:
+					// 404 means "not protected"; anything else (403: the
+					// token lacks admin read) means we cannot tell.
+					ck = unknown(ck.ID, scope, ck.Title, ck.Severity, err)
 				}
 			}
-			if hasPR {
+			if ck.Status == Unknown {
+				// keep the unknown verdict
+			} else if hasPR {
 				ck.Status, ck.Detail = Pass, "Changes to "+defaultBranch+" require a pull request."
 			} else {
 				ck.Status, ck.Detail = Fail, "Anyone with write access can push workflow changes directly to "+defaultBranch+" (Megalodon pushed ~5,700 such commits)."

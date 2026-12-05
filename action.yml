@@ -10,8 +10,12 @@ inputs:
     description: Directory to scan
     default: "."
   version:
-    description: "wfguard release to install, e.g. v2.0.0. Defaults to the tag this action is pinned to, else the latest release"
-    default: ""
+    # Updated in the commit that is tagged for each release (release.yml
+    # refuses to publish if it differs from the tag). Because the default is
+    # part of this file, pinning the action to a commit SHA also pins the
+    # binary it installs.
+    description: wfguard release to install
+    default: v2.0.0
   min-severity:
     description: Report findings at or above this severity (critical|high|medium|low|info)
     default: high
@@ -41,15 +45,12 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.token }}
         WFGUARD_VERSION: ${{ inputs.version }}
-        ACTION_REF: ${{ github.action_ref }}
       run: |
         set -euo pipefail
         version="$WFGUARD_VERSION"
-        if [[ -z "$version" && "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          version="$ACTION_REF"
-        fi
-        if [[ -z "$version" ]]; then
-          version=$(gh release view --repo nshekhawat/wfguard --json tagName --jq .tagName)
+        if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+          echo "version must be a release tag such as v2.0.0, got '$version'" >&2
+          exit 1
         fi
         case "$RUNNER_OS" in
           Linux) os=linux ext=tar.gz ;;
@@ -67,8 +68,13 @@ runs:
         mkdir -p "$dir"
         cd "$dir"
         gh release download "$version" --repo nshekhawat/wfguard --pattern "$archive" --pattern checksums.txt --clobber
-        grep " ${archive}\$" checksums.txt | sha256sum --check --strict
-        gh attestation verify "$archive" --repo nshekhawat/wfguard
+        # The trailing "-" (read the list from stdin) is required by the BSD
+        # sha256sum on macOS runners and accepted by GNU coreutils.
+        grep " ${archive}\$" checksums.txt | sha256sum --check --strict -
+        # Accept only provenance signed by the release workflow for this tag.
+        gh attestation verify "$archive" --repo nshekhawat/wfguard \
+          --signer-workflow nshekhawat/wfguard/.github/workflows/release.yml \
+          --source-ref "refs/tags/$version"
         if [[ "$ext" == zip ]]; then unzip -oq "$archive"; else tar -xzf "$archive"; fi
         echo "$dir" >> "$GITHUB_PATH"
 

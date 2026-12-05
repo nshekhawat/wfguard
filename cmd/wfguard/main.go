@@ -37,9 +37,14 @@ const (
 var errFindings = errors.New("findings at or above the fail-on threshold")
 
 func main() {
-	// .env is a developer convenience; it never overrides the real environment.
-	if err := envfile.Load(".env"); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: failed to read .env: %v\n", err)
+	// An env file is only read when asked for explicitly. Loading ./.env
+	// automatically would let a scanned (untrusted) checkout set endpoint
+	// URLs or trust settings and capture the user's tokens.
+	if p := envFileArg(os.Args[1:]); p != "" {
+		if err := envfile.Load(p); err != nil {
+			fmt.Fprintf(os.Stderr, "error: reading env file %s: %v\n", p, err)
+			os.Exit(exitError)
+		}
 	}
 	configureLogging()
 	report.Version = resolveVersion()
@@ -51,6 +56,9 @@ func main() {
 		SilenceErrors: true,
 		Version:       report.Version,
 	}
+	// Parsed by envFileArg before commands are built (flag defaults read the
+	// environment); registered here so it shows in --help and is accepted.
+	root.PersistentFlags().String("env-file", "", "load environment variables from this file (also $WFGUARD_ENV_FILE); never loaded implicitly")
 	root.AddCommand(newScanCmd(), newFixCmd(), newRulesCmd(), newInitCmd(), newLLMCheckCmd(), newVersionCmd())
 
 	if err := root.Execute(); err != nil {
@@ -61,6 +69,22 @@ func main() {
 		os.Exit(exitError)
 	}
 	os.Exit(exitOK)
+}
+
+// envFileArg returns the value of --env-file from args, else $WFGUARD_ENV_FILE.
+func envFileArg(args []string) string {
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		if v, ok := strings.CutPrefix(a, "--env-file="); ok {
+			return v
+		}
+		if a == "--env-file" && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return os.Getenv("WFGUARD_ENV_FILE")
 }
 
 func resolveVersion() string {

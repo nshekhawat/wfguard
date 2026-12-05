@@ -51,7 +51,7 @@ wfguard fix . --write                   # apply them
 wfguard rules expression-injection      # rule documentation
 ```
 
-Exit codes: `0` means no findings at or above `--fail-on`; `1` means there were findings; `2` means wfguard hit an error.
+Exit codes: `0` means no findings at or above `--fail-on`; `1` means there were findings; `2` means wfguard hit an error, including a workflow file it could not parse (pass `--fail-on none` to tolerate that). If a GitHub API check fails, the report carries a warning instead of looking clean.
 
 ## In CI
 
@@ -86,7 +86,7 @@ jobs:
           category: wfguard
 ```
 
-The action downloads the release binary, checks its checksum and build provenance, and runs the scan. Findings are emitted as annotations on the pull request diff. Inputs: `path`, `version`, `min-severity`, `fail-on`, `sarif`, `args` and `token`.
+The action downloads the release binary, checks its checksum and that its build provenance was signed by this repository's release workflow for that tag, and runs the scan. The version it installs is fixed in `action.yml`, so pinning the action to a commit SHA also pins the binary. Findings are emitted as annotations on the pull request diff. Inputs: `path`, `version`, `min-severity`, `fail-on`, `sarif`, `args` and `token`.
 
 ### pre-commit
 
@@ -126,9 +126,11 @@ The current release has 27 rules. See [docs/rules.md](docs/rules.md) for the ful
 |---|---|
 | `unpinned-action`, `secrets-exposure` | Pin to the commit SHA and keep the version as a comment: `@<sha> # v4.2.1` (needs API access) |
 | `artipacked` | Add `persist-credentials: false` to `actions/checkout` |
-| `expression-injection`, `input-injection` | Move each `${{ … }}` into `env:` and reference it as `"${VAR}"` in shell, `process.env.VAR` in github-script, or `$env:VAR` in PowerShell |
+| `expression-injection`, `input-injection` | Move each `${{ … }}` into `env:` and reference it as `"${VAR}"` in bash/sh, `process.env.VAR` in github-script, or `${env:VAR}` in PowerShell |
 
-After editing, wfguard re-parses and re-scans every changed file. It discards any edit that produces invalid YAML or adds a new finding of medium severity or above. Without `--write` it prints a unified diff.
+After editing, wfguard re-parses and re-scans every changed file. It discards the edits to a file if the result is invalid YAML, if a finding it claimed to fix is still reported, or if a new finding of medium severity or above appears. Without `--write` it prints a unified diff.
+
+The fixer skips anything it cannot rewrite safely and tells you why. Examples: a step whose shell it cannot determine (a matrix `runs-on`, or `shell: python`), an expression inside single quotes, a heredoc or a longer JavaScript string, and a checkout followed by a step that pushes or fetches with git.
 
 ## Policy and suppressions
 
@@ -166,7 +168,7 @@ wfguard scan . --write-baseline .wfguard-baseline.json   # accept today's findin
 wfguard scan . --baseline .wfguard-baseline.json         # fail only on new ones
 ```
 
-Fingerprints do not include line numbers, so editing a file does not invalidate the baseline.
+Fingerprints do not include line numbers or step positions, so moving code or inserting steps does not invalidate the baseline. Renaming a step or its job does.
 
 ## Organisation scans and posture
 
@@ -187,10 +189,10 @@ wfguard scan --org my-org --posture --repo-filter '^svc-' --concurrency 8
   - CODEOWNERS
   - workflow lockfile
 
-  These checks need a token with read access to administration settings. Any setting that cannot be read is reported as `unknown`.
+  These checks need a token with read access to administration settings. Any setting that cannot be read is reported as `unknown`, not as a failure.
 - **GitHub Enterprise Server.** Use `--github-api-url https://ghe.example.com/api/v3/`.
 
-Remote scans use only the policy passed with `--config`. A scanned repository's own `.wfguard.yml` is not trusted, because it could suppress its own findings.
+Remote and organisation scans use only the policy passed with `--config`. A scanned repository's own `.wfguard.yml` and its inline `# wfguard: ignore` comments are not honoured, because the repository could otherwise suppress its own findings.
 
 ## Reports
 
@@ -204,6 +206,8 @@ Remote scans use only the policy passed with `--config`. A scanned repository's 
 | `sarif` | GitHub code scanning and other SARIF consumers (with stable `partialFingerprints`) |
 | `html` | A single self-contained file with filters, inventory and posture |
 | `github` | Workflow-command annotations for pull request diffs |
+
+`terminal` and `github` always print to stdout, so `--format github,sarif -o wfguard.sarif` annotates the PR and writes the SARIF file to exactly that path.
 
 ## Optional LLM pass
 
@@ -228,7 +232,7 @@ The LLM is never used unless you pass `--llm`. It receives the deterministic fin
 | `WFGUARD_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
 | `WFGUARD_LLM_BACKEND`, `_MODEL`, `_BASE_URL`, `_API_KEY` | Optional LLM settings |
 
-A `.env` file in the working directory is loaded at startup. See [.env.example](.env.example).
+To keep settings in a file, pass `--env-file <path>` (or set `WFGUARD_ENV_FILE`). wfguard never loads a `.env` on its own, so a repository you scan cannot inject endpoint URLs or trust settings. See [.env.example](.env.example).
 
 ## Development
 

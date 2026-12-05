@@ -216,6 +216,7 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 		targets = []*scanTarget{{name: rr.FullName, repo: repo, remote: rr, errs: errs}}
 	}
 
+	var prefetchErr error
 	if gh != nil {
 		var repos []string
 		for _, t := range targets {
@@ -228,14 +229,16 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 				}
 			}
 		}
-		if err := gh.PrefetchAdvisories(ctx, nonEmpty(repos)); err != nil {
-			slog.Warn("advisory prefetch failed; falling back to per-action lookups", "err", err)
-		}
+		prefetchErr = gh.PrefetchAdvisories(ctx, nonEmpty(repos))
 	}
 
 	multi := len(targets) > 1 || f.org != ""
 	var all []findings.Finding
 	var warnings []string
+	if prefetchErr != nil {
+		warnings = append(warnings, "GitHub API unavailable, online checks are incomplete: "+prefetchErr.Error())
+	}
+	parseErrs := 0
 	files := 0
 	inv := inventory.NewBuilder()
 	var bl *config.Baseline
@@ -246,7 +249,11 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 	}
 	for _, t := range targets {
 		for _, e := range t.errs {
-			warnings = append(warnings, prefix(multi, t.name, "parse error: "+e.Error()))
+			parseErrs++
+			warnings = append(warnings, prefix(multi, t.name, "parse error (file not scanned): "+e.Error()))
+		}
+		if t.remote != nil && t.remote.Truncated {
+			warnings = append(warnings, prefix(multi, t.name, "repository tree is too large to list fully; workflows were scanned, nested action.yml files may be missing"))
 		}
 		files += len(t.repo.All())
 		repoName := ""
@@ -254,8 +261,11 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 			repoName = t.name
 		}
 		inv.Add(t.repo, repoName)
+		opts.Warn = func(w string) { warnings = append(warnings, prefix(multi, t.name, w)) }
 		fs := engine.Run(ctx, t.repo, repoName, opts)
-		for _, w := range engine.Suppress(fs, t.repo, cfg, nil, time.Now()) {
+		// Inline ignore comments are honoured only for local checkouts: a
+		// remote repository must not be able to silence its own findings.
+		for _, w := range engine.Suppress(fs, t.repo, cfg, time.Now(), t.remote == nil) {
 			warnings = append(warnings, prefix(multi, t.name, w))
 		}
 		all = append(all, fs...)
@@ -280,7 +290,7 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 				warnings = append(warnings, "llm pass: "+err.Error())
 			}
 			// Suppressions apply to LLM findings too.
-			engine.Suppress(llmFindings, t.repo, cfg, nil, time.Now())
+			engine.Suppress(llmFindings, t.repo, cfg, time.Now(), t.remote == nil)
 			all = append(all, llmFindings...)
 		}
 	}
@@ -311,7 +321,7 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 		MinConfidence: minConf,
 		FailOn:        failOn,
 		Online:        gh != nil,
-		Warnings:      warnings,
+		Warnings:      dedupe(warnings),
 		Inventory:     inv.Build(),
 		Posture:       postureChecks,
 	}
@@ -329,7 +339,24 @@ func runScan(ctx context.Context, stdout io.Writer, target string, f *scanFlags)
 	if res.Failed {
 		return errFindings
 	}
+	// A file that could not be parsed was not scanned. Passing silently
+	// would let a broken (or deliberately malformed) workflow hide findings.
+	if parseErrs > 0 && failOn != "" {
+		return fmt.Errorf("%d file(s) could not be parsed and were not scanned (see warnings); use --fail-on none to ignore", parseErrs)
+	}
 	return nil
+}
+
+func dedupe(xs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func nonEmpty(xs []string) []string {
@@ -495,7 +522,7 @@ func writeOutputs(formats []string, output string, stdout io.Writer, res *report
 			continue
 		}
 		path := output
-		if len(formats) > 1 {
+		if fileFormats(formats) > 1 {
 			path = strings.TrimSuffix(output, filepath.Ext(output)) + report.Extension(format)
 		}
 		fh, err := os.Create(path)
@@ -512,6 +539,17 @@ func writeOutputs(formats []string, output string, stdout io.Writer, res *report
 		fmt.Fprintf(os.Stderr, "wrote %s report: %s (%d findings)\n", format, path, len(res.Visible))
 	}
 	return nil
+}
+
+// fileFormats counts the formats written to files when -o is given.
+func fileFormats(formats []string) int {
+	n := 0
+	for _, f := range formats {
+		if f != "terminal" && f != "github" {
+			n++
+		}
+	}
+	return n
 }
 
 func isTTY(w io.Writer) bool {

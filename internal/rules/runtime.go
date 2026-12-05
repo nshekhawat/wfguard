@@ -146,7 +146,7 @@ func (r AIAgentUntrustedInput) Check(c *Context) []findings.Finding {
 				}
 				name := st.Uses
 				if !isAction {
-					name = excerpt(aiCLIRe.FindString(st.Run), 40)
+					name = excerpt(aiCLIRe.FindString(strings.ToLower(st.Run)), 40)
 				}
 				f.Message = fmt.Sprintf("AI agent `%s` runs on `%s`", name, strings.Join(trig, "/"))
 				if len(reasons) > 0 {
@@ -177,7 +177,7 @@ func (SuspiciousExfiltration) Meta() Meta {
 	return Meta{
 		ID: "suspicious-exfiltration", Title: "Possible secret exfiltration or malicious payload",
 		Category: CatMalicious, Severity: findings.High, Confidence: findings.ConfMedium,
-		Summary: "Script reads runner memory or environment dumps, encodes secrets, or sends secrets to a network endpoint.",
+		Summary: "Script reads runner memory or environment dumps, encodes secrets, or sends the secret set to a network endpoint.",
 		Description: "Campaigns using stolen maintainer tokens push workflows that enumerate secrets and POST them out, print them base32/64-encoded " +
 			"to logs, or scrape `Runner.Worker` memory. Legitimate workflows almost never need these patterns, so any match deserves review " +
 			"— and a check of who added the file.",
@@ -193,18 +193,22 @@ func (SuspiciousExfiltration) Meta() Meta {
 
 var exfilPatterns = []struct {
 	re   *regexp.Regexp
+	not  *regexp.Regexp // the matched line must not match this
 	sev  findings.Severity
 	conf findings.Confidence
 	what string
 }{
-	{regexp.MustCompile(`/proc/(\*|\$[a-zA-Z_]+|[0-9]+|\$\(pgrep[^)]*\))/(mem|maps|environ)|Runner\.Worker|gcore\s|memdump`), findings.Critical, findings.ConfHigh, "reads another process's memory or environment"},
-	{regexp.MustCompile(`(?i)(curl|wget|nc|ncat|Invoke-WebRequest|iwr)\b[^\n]*\$\{\{\s*(secrets\.|tojson\(\s*secrets)`), findings.Critical, findings.ConfHigh, "sends secrets to a network endpoint"},
-	{regexp.MustCompile(`(?i)tojson\(\s*secrets\s*\)[^\n]*\|\s*(base64|base32|xxd|od|gzip|openssl)|(base64|base32|xxd)[^\n]*tojson\(\s*secrets`), findings.Critical, findings.ConfHigh, "encodes the full secret set"},
-	{regexp.MustCompile(`(?i)\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}[^\n]*\|\s*(base64|base32|xxd|rev|od)\b`), findings.High, findings.ConfHigh, "encodes a secret, which defeats log masking"},
-	{regexp.MustCompile(`(?i)\b(printenv|env|set)\s*\|\s*(base64|base32|xxd|curl|nc)\b`), findings.High, findings.ConfHigh, "encodes or sends the whole environment"},
-	{regexp.MustCompile(`(?i)base64\s+(-d|--decode)[^\n]*\|\s*(ba)?sh\b|echo\s+[A-Za-z0-9+/=]{80,}\s*\|\s*base64`), findings.High, findings.ConfMedium, "executes an obfuscated (base64) payload"},
-	{regexp.MustCompile(`(?i)(curl|wget)\b[^\n]*(-d|--data|-F|--upload-file|-T|--post-data)[^\n]*https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}`), findings.High, findings.ConfMedium, "uploads data to a raw IP address"},
-	{regexp.MustCompile(`(?i)(webhook\.site|requestbin|pipedream\.net|ngrok\.io|interact\.sh|oast\.(fun|pro|live|site|online|me)|burpcollaborator)`), findings.High, findings.ConfMedium, "contacts a known exfiltration/collaborator service"},
+	{re: regexp.MustCompile(`/proc/(\*|\$[a-zA-Z_]+|[0-9]+|\$\(pgrep[^)]*\))/(mem|maps|environ)|Runner\.Worker|gcore\s|memdump`), sev: findings.Critical, conf: findings.ConfHigh, what: "reads another process's memory or environment"},
+	{re: regexp.MustCompile(`(?i)\b(curl|wget|nc|ncat|Invoke-WebRequest|iwr)\b[^\n]*\$\{\{\s*tojson\(\s*secrets`), sev: findings.Critical, conf: findings.ConfHigh, what: "sends the full secret set to a network endpoint"},
+	{re: regexp.MustCompile(`(?i)tojson\(\s*secrets\s*\)[^\n]*\|\s*(base64|base32|xxd|od|gzip|openssl)|(base64|base32|xxd)[^\n]*tojson\(\s*secrets`), sev: findings.Critical, conf: findings.ConfHigh, what: "encodes the full secret set"},
+	// Decoding a base64-stored secret (keystores, certificates) is routine; only encoding defeats log masking.
+	{re: regexp.MustCompile(`(?i)\$\{\{\s*secrets\.[A-Za-z0-9_]+\s*\}\}[^\n]*\|\s*(base64|base32|xxd|rev|od)\b`), not: regexp.MustCompile(`(?i)\|\s*(base64|base32)\s+(-d|-D|--decode)\b|\|\s*xxd\s+-r`), sev: findings.High, conf: findings.ConfHigh, what: "encodes a secret, which defeats log masking"},
+	{re: regexp.MustCompile(`(?i)\b(printenv|env|set)\s*\|\s*(base64|base32|xxd|curl|nc)\b`), sev: findings.High, conf: findings.ConfHigh, what: "encodes or sends the whole environment"},
+	{re: regexp.MustCompile(`(?i)base64\s+(-d|--decode)[^\n]*\|\s*(ba)?sh\b|echo\s+[A-Za-z0-9+/=]{80,}\s*\|\s*base64`), sev: findings.High, conf: findings.ConfMedium, what: "executes an obfuscated (base64) payload"},
+	{re: regexp.MustCompile(`(?i)\b(curl|wget)\b[^\n]*(-d|--data|-F|--upload-file|-T|--post-data)[^\n]*https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}`), sev: findings.High, conf: findings.ConfMedium, what: "uploads data to a raw IP address"},
+	{re: regexp.MustCompile(`(?i)(webhook\.site|requestbin|pipedream\.net|ngrok\.io|interact\.sh|oast\.(fun|pro|live|site|online|me)|burpcollaborator)`), sev: findings.High, conf: findings.ConfMedium, what: "contacts a known exfiltration/collaborator service"},
+	// Authenticating to an API with a secret is normal; a secret in a request body is only worth a look.
+	{re: regexp.MustCompile(`(?i)\b(curl|wget)\b[^\n]*\s(-d|--data(-[a-z]+)?|-F|--form|--post-data)[ =]\S*\$\{\{\s*secrets\.`), sev: findings.Low, conf: findings.ConfLow, what: "sends a secret in a request body"},
 }
 
 func (r SuspiciousExfiltration) Check(c *Context) []findings.Finding {
@@ -213,7 +217,13 @@ func (r SuspiciousExfiltration) Check(c *Context) []findings.Finding {
 	forEachStep(c.Repo, func(wf *workflow.Workflow, j *workflow.Job, st *workflow.Step) {
 		for _, s := range codeSinks(wf, st) {
 			for _, p := range exfilPatterns {
-				loc := p.re.FindStringIndex(s.Text)
+				var loc []int
+				for _, l := range p.re.FindAllStringIndex(s.Text, -1) {
+					if p.not == nil || !p.not.MatchString(lineAround(s.Text, l[0])) {
+						loc = l
+						break
+					}
+				}
 				if loc == nil {
 					continue
 				}

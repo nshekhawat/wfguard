@@ -76,7 +76,7 @@ wfguard walks the `yaml.v3` node tree directly instead of unmarshalling into str
 
 ### 3.3 Findings and fingerprints
 
-The fingerprint is `sha256(rule | repo | file | job | step | normalised evidence | discriminator)`. It deliberately excludes line numbers, so baselines and SARIF `partialFingerprints` (`wfguardFingerprint/v1`) still match after unrelated edits. The `Discriminator` separates several findings of the same rule on one line, such as two injected expressions. The accumulator keeps the most severe finding for each fingerprint.
+The fingerprint is `sha256(rule | repo | file | job | step name or id | normalised evidence | discriminator)`. It deliberately excludes line numbers and step positions, so baselines and SARIF `partialFingerprints` (`wfguardFingerprint/v1`) still match after unrelated edits, including inserting a step above. When two findings would otherwise be identical (two copies of the same unnamed step), the second and later ones get an occurrence suffix. The `Discriminator` separates several findings of the same rule on one line, such as two injected expressions. The accumulator keeps the most severe finding for each fingerprint.
 
 Each finding has a **confidence** level as well as a severity. Defaults are `--min-severity high` and `--min-confidence medium`, so first-run output stays short and actionable. Wider audits lower these thresholds.
 
@@ -85,31 +85,32 @@ Each finding has a **confidence** level as well as a severity. Defaults are `--m
 Online mode is on when a token is available or the target is remote, and `--offline` turns it off. All calls are memoised per run.
 
 - **Advisories:** `GET /advisories?ecosystem=actions&affects=a/b,c/d&type=reviewed|malware`. wfguard collects every referenced action first and queries in batches of 50, which cut a four-repository org scan from 85 s to 60 s.
-- **Impostor commits:** a pinned SHA is accepted if a tag points at it. Otherwise wfguard compares it with the default branch and the 10 newest tags; `behind` or `identical` means it is reachable. If nothing matches, the commit only exists in the fork network.
-- **Archived or moved:** `GET /repos/{owner}/{repo}`. A 404 or a rename is treated as a repojacking risk.
+- **Impostor commits:** a pinned SHA is accepted if a tag points at it. Otherwise wfguard compares it with the repository's branches (release-style names first) and the 10 newest tags, up to 40 comparisons; `behind` or `identical` means it is reachable. The commit is reported only when every branch was checked and none contains it. If the repository has more branches than could be checked, the commit is treated as reachable.
+- **Archived or moved:** `GET /repos/{owner}/{repo}`. A rename is a repojacking risk. On a 404, wfguard checks the owner: a missing owner is high severity (the name can be re-registered); an existing owner means the repository is deleted or simply private, which is reported at low severity and low confidence, and not at all for the scanned repository's own owner or trusted orgs.
+- **Failures are visible:** when an online check cannot run (bad token, rate limit), the report carries a warning naming the rule. Warnings appear in every format, including GitHub annotations and SARIF tool notifications.
 - **Remote and organisation scans:** a recursive git tree plus blob fetches into an in-memory `fstest.MapFS`, with a bounded worker pool.
 
 ### 3.5 Fixer
 
-Fixes are line edits (set, insert before, insert after, drop range) applied to the original bytes, so comments and formatting outside the edit stay untouched. After all edits to a file:
+Fixes are line edits (set, insert before, insert after, drop range) applied to the original lines, so comments, formatting and CRLF line endings outside the edit stay untouched. Env indirection resolves the step's effective shell (step, job defaults, workflow defaults, then runner OS) and only rewrites bash/sh and PowerShell steps and unambiguous JavaScript positions. After all edits to a file:
 
 1. The result must parse.
-2. The repository is re-scanned with the edited file. Any new finding of **medium** severity or above causes the edit for that file to be rejected.
+2. The repository is re-scanned with the edited file. The edits to that file are rejected if a finding they claimed to fix is still reported, or if any new finding of **medium** severity or above appears.
 
 The LLM fixer, when used, must pass the same checks and also remove at least one finding.
 
 ### 3.6 Suppression order
 
-The order is: config `rules.<id>.disabled`, then the engine's severity remap, then config `ignore` entries (which need a reason, can carry an `until` expiry, and match by path glob), then inline `# wfguard: ignore[...] reason`, then the baseline. Suppressed findings stay in JSON and SARIF, marked as suppressed. Warnings are raised for ignores without a reason, expired ignores, unused inline ignores, and stale baseline entries.
+The order is: config `rules.<id>.disabled`, then the engine's severity remap, then config `ignore` entries (which need a reason, can carry an `until` expiry, and match by path glob), then inline `# wfguard: ignore[...] reason` (local scans only: remote and organisation scans do not honour comments in the scanned repository), then the baseline. Suppressed findings stay in JSON and SARIF, marked as suppressed. Warnings are raised for ignores without a reason, expired ignores, unused inline ignores, and stale baseline entries.
 
 ## 4. Data sources
 
 | Source | Used by | Notes |
 |---|---|---|
-| `internal/advisory/compromised.json` (embedded) | `compromised-action` | Curated from public incident write-ups (2025–2026). Each entry names affected versions or commits and the first clean version. The list should be re-checked against the primary advisories before every release. |
+| `internal/advisory/compromised.json` (embedded) | `compromised-action` | Curated from public incident write-ups (2025–2026). Entries carry the first clean version or the bad commits where a GitHub advisory states them (tj-actions, trivy-action, setup-trivy, xygeni-action). The others match every tag reference to the action, because no fixed version is published. The list should be re-checked against the primary advisories before every release. |
 | GitHub global advisories | `known-vulnerable-action` | `reviewed` and `malware` types; withdrawn advisories are ignored. |
 | GitHub REST repos, tags, compare | `impostor-commit`, `archived-action`, the fixer | |
-| Organisation and repository Actions settings | `--posture` | `actions/permissions`, `actions/permissions/workflow`, rulesets and branch protection. `sha_pinning_required` and `actions/permissions/fork-pr-contributor-approval` are newer fields; when they are missing the check reports `unknown`. |
+| Organisation and repository Actions settings | `--posture` | `actions/permissions`, `actions/permissions/workflow`, rulesets and branch protection. `sha_pinning_required` and `actions/permissions/fork-pr-contributor-approval` are newer fields; when they are missing, or any setting cannot be read (for example a 403 on branch protection), the check reports `unknown`. |
 | Workflow lockfile (`.github/workflows/actions.lock`) | `unpinned-action`, `missing-lockfile`, posture | GA since 2026-10-28 and generated by `gh actions-lock`. It covers step actions but not reusable workflow calls, so wfguard lowers severity only for step actions. |
 
 ## 5. Adding a rule
@@ -125,7 +126,9 @@ Rules must be pure functions of the `Repo`, the options and the `Online` interfa
 
 - All workflows in this repository pin actions by SHA, use `permissions: {}` at the top level, and disable credential persistence. CI scans the repository with the build under test.
 - Releases are built by GoReleaser from `v*` tags in a `release` environment, without restoring any cache. Build provenance is attested with `actions/attest-build-provenance` over `checksums.txt`.
-- The composite action (`action.yml`) checks both the checksum and the provenance attestation before running the binary.
+- GoReleaser creates the release as a draft; the workflow publishes it only after the attestation exists.
+- The composite action (`action.yml`) installs the version named in the file itself, so a SHA pin of the action pins the binary. It checks the checksum and requires provenance signed by `release.yml` for that tag before running the binary. The release workflow refuses to run if `action.yml` does not name the tag being released.
+- wfguard never loads `.env` implicitly (`--env-file` is explicit), so a scanned checkout cannot redirect API calls or tokens.
 - The module path is `github.com/nshekhawat/wfguard/v2`.
 
 ## 7. Roadmap

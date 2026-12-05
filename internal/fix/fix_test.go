@@ -67,7 +67,7 @@ jobs:
 		"      - env:\n          PULL_REQUEST_TITLE: ${{ github.event.pull_request.title }}\n        run: echo \"${PULL_REQUEST_TITLE}\"",
 		"          HEAD_REF: ${{ github.head_ref }}\n          ISSUE_BODY: ${{ github.event.issue.body }}\n          EXISTING: x",
 		`echo "${ISSUE_BODY}" "${HEAD_REF}"`,
-		"console.log(\"process.env.COMMENT_BODY\")",
+		"console.log(process.env.COMMENT_BODY)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -124,5 +124,54 @@ func TestFixPinningNeedsResolver(t *testing.T) {
 	res := fix.Apply(context.Background(), repo, fs, fix.Options{})
 	if len(res.After) != 0 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "online") {
 		t.Fatalf("expected skip without resolver: %+v", res)
+	}
+}
+
+const fixHead = "on: issues\npermissions: {}\n"
+
+func TestFixShellAndStringAwareness(t *testing.T) {
+	cases := []struct {
+		name, src string
+		want      string // substring of the output; "" means the fix must be skipped
+	}{
+		{"unquoted bash gets quotes", fixHead + "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ github.event.issue.title }}\n", `run: echo "${ISSUE_TITLE}"`},
+		{"windows runner default shell", fixHead + "jobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - run: Write-Host \"${{ github.event.issue.title }}\"\n", `Write-Host "${env:ISSUE_TITLE}"`},
+		{"workflow default pwsh", fixHead + "defaults:\n  run:\n    shell: pwsh\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: Write-Host \"${{ github.event.issue.title }}\"\n", `Write-Host "${env:ISSUE_TITLE}"`},
+		{"python shell skipped", fixHead + "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: python\n        run: print(\"${{ github.event.issue.title }}\")\n", ""},
+		{"matrix runner skipped", fixHead + "jobs:\n  a:\n    runs-on: ${{ matrix.os }}\n    steps:\n      - run: echo \"${{ github.event.issue.title }}\"\n", ""},
+		{"heredoc skipped", fixHead + "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<'EOF' > f\n          ${{ github.event.issue.body }}\n          EOF\n", ""},
+		{"js whole literal", fixHead + "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            const t = '${{ github.event.issue.title }}';\n", "const t = process.env.ISSUE_TITLE;"},
+		{"js template literal", fixHead + "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            const t = `hi ${{ github.event.issue.title }}!`;\n", "const t = `hi ${process.env.ISSUE_TITLE}!`;"},
+		{"js embedded in string skipped", fixHead + "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            const t = \"hi ${{ github.event.issue.title }}\";\n", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, res := apply(t, c.src, "expression-injection")
+			if c.want == "" {
+				if out != "" || len(res.Skipped) == 0 {
+					t.Fatalf("expected a skip, got:\n%s\nskips=%+v", out, res.Skipped)
+				}
+				return
+			}
+			if !strings.Contains(out, c.want) {
+				t.Fatalf("missing %q in:\n%s\nskips=%+v", c.want, out, res.Skipped)
+			}
+		})
+	}
+}
+
+func TestFixKeepsCRLF(t *testing.T) {
+	src := strings.ReplaceAll(fixHead+"jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ github.event.issue.title }}\n", "\n", "\r\n")
+	out, _ := apply(t, src, "expression-injection")
+	if out == "" || strings.Count(out, "\r\n") != strings.Count(out, "\n") {
+		t.Fatalf("CRLF line endings not preserved: %q", out)
+	}
+}
+
+func TestFixArtipackedSkippedWhenJobPushes(t *testing.T) {
+	src := "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567\n      - run: git push origin HEAD\n"
+	out, res := apply(t, src, "artipacked")
+	if out != "" || len(res.Skipped) != 1 {
+		t.Fatalf("expected skip, got out=%q skips=%+v", out, res.Skipped)
 	}
 }

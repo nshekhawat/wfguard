@@ -60,7 +60,7 @@ func TestSuppress(t *testing.T) {
 		{Rule: "rule-y", Reason: "accepted", Paths: []string{"w.yml"}}, // path doesn't match
 		{Rule: "rule-z", Reason: "old", Until: "2020-01-01"},           // expired
 	}}
-	warns := c.Suppress(fs, repo, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	warns := c.Suppress(fs, repo, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), true)
 	want := []bool{true, false, true, false, false}
 	for i, w := range want {
 		if fs[i].Suppressed != w {

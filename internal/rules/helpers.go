@@ -62,12 +62,30 @@ func triggerSeverity(wf *workflow.Workflow) findings.Severity {
 // ---- gates ---------------------------------------------------------------
 
 var (
-	sameRepoGate   = regexp.MustCompile(`head\.repo\.(full_name|fork)|head_repository\.full_name|github\.event\.pull_request\.head\.repo\.id`)
-	assocGate      = regexp.MustCompile(`author_association`)
-	actorGate      = regexp.MustCompile(`github\.(actor|triggering_actor)\s*==|github\.event\.(comment|sender|pull_request)\.user\.login\s*==|contains\(\s*fromjson\(`)
+	// A same-repository gate must exclude forks: `fork == true` or a
+	// `!=` comparison selects them instead.
+	sameRepoGate = regexp.MustCompile(`head\.repo\.full_name\s*==\s*(github\.repository|')|github\.repository\s*==\s*github\.event\.pull_request\.head\.repo\.full_name|head_repository\.full_name\s*==\s*(github\.repository|')|head\.repo\.fork\s*(==\s*false|!=\s*true)|!\s*github\.event\.pull_request\.head\.repo\.fork|head\.repo\.id\s*==\s*github\.event\.(repository|pull_request\.base\.repo)\.id`)
+	assocGate    = regexp.MustCompile(`author_association`)
+	// An actor allow-list compares the actor with a literal login, or looks
+	// it up in a list. Bot logins are excluded in actorGated: anyone can make
+	// Dependabot or Renovate the actor (see the bot-conditions rule).
+	actorEqGate    = regexp.MustCompile(`(?:github\.(?:actor|triggering_actor)|github\.event\.(?:comment|sender|pull_request)\.user\.login|github\.event\.sender\.login)\s*==\s*'([^']*)'`)
+	actorListGate  = regexp.MustCompile(`contains\(\s*fromjson\([^)]*\)\s*,\s*github\.(actor|triggering_actor|event\.[a-z_.]*\.login)`)
 	labelGate      = regexp.MustCompile(`labels\.\*\.name|github\.event\.label\.name`)
 	permissionGate = regexp.MustCompile(`(?i)getCollaboratorPermissionLevel|/collaborators/[^/]+/permission|actions-cool/check-user-permission|prince-chrismc/check-actor-permissions|check-permission`)
 )
+
+func actorGated(conds string) bool {
+	if actorListGate.MatchString(conds) {
+		return true
+	}
+	for _, m := range actorEqGate.FindAllStringSubmatch(conds, -1) {
+		if !strings.HasSuffix(m[1], "[bot]") {
+			return true
+		}
+	}
+	return false
+}
 
 // gate describes how a job/step is guarded against outside triggering, or ""
 // if no recognised guard exists. labelOnly is true when the only guard is a
@@ -82,7 +100,7 @@ func gate(j *workflow.Job, st *workflow.Step) (desc string, labelOnly bool) {
 		return "same-repository check in `if:`", false
 	case assocGate.MatchString(conds):
 		return "author_association check in `if:`", false
-	case actorGate.MatchString(conds):
+	case actorGated(conds):
 		return "actor allow-list in `if:`", false
 	}
 	// A previous step verifying the actor's permission also counts.

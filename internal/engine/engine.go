@@ -5,7 +5,6 @@ package engine
 
 import (
 	"context"
-	"strconv"
 	"time"
 
 	"github.com/nshekhawat/wfguard/v2/internal/advisory"
@@ -20,6 +19,9 @@ type Options struct {
 	Config      *config.Config
 	TrustedOrgs []string
 	Online      rules.Online // nil => offline rules only
+	// Warn receives messages about checks that could not complete (for
+	// example a GitHub API failure), so reports are not silently partial.
+	Warn        func(string)
 	Compromised *advisory.DB
 	// Only restricts the run to these rule IDs (empty = all).
 	Only []string
@@ -74,6 +76,11 @@ func Run(ctx context.Context, repo *workflow.Repo, repoName string, o Options) [
 		Online:      o.Online,
 	}
 	raw := rules.Run(rc, o.RuleSet())
+	if o.Warn != nil {
+		for _, w := range rc.Warnings() {
+			o.Warn(w)
+		}
+	}
 	cfg.Remap(raw)
 	acc := findings.NewAccumulator()
 	for _, f := range raw {
@@ -83,28 +90,17 @@ func Run(ctx context.Context, repo *workflow.Repo, repoName string, o Options) [
 	return acc.All()
 }
 
-// Suppress applies config ignores, inline comments and an optional baseline.
-// It returns human-readable warnings (expired ignores, missing reasons,
-// unused ignore comments, stale baseline entries).
-func Suppress(fs []findings.Finding, repo *workflow.Repo, cfg *config.Config, bl *config.Baseline, now time.Time) []string {
+// Suppress applies config ignores and, when trustInline is set, inline
+// `# wfguard: ignore[...]` comments. It returns human-readable warnings
+// (expired ignores, missing reasons, unused ignore comments). Pass
+// trustInline=false for repositories the user does not control.
+func Suppress(fs []findings.Finding, repo *workflow.Repo, cfg *config.Config, now time.Time, trustInline bool) []string {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
 	var out []string
-	for _, w := range cfg.Suppress(fs, repo, now) {
+	for _, w := range cfg.Suppress(fs, repo, now, trustInline) {
 		out = append(out, w.String())
 	}
-	if bl != nil {
-		if stale := bl.Apply(fs); stale > 0 {
-			out = append(out, staleMsg(stale))
-		}
-	}
 	return out
-}
-
-func staleMsg(n int) string {
-	if n == 1 {
-		return "1 baseline entry no longer matches a finding (fixed?); regenerate the baseline to drop it"
-	}
-	return strconv.Itoa(n) + " baseline entries no longer match a finding (fixed?); regenerate the baseline to drop them"
 }

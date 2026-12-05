@@ -11,19 +11,21 @@
     "repo": "reviewdog/action-setup",
     "date": "2025-03-11",
     "summary": "The v1 tag was repointed to a commit that dumped runner secrets into logs (CVE-2025-30154); composite reviewdog/* actions that use action-setup@v1 were affected transitively.",
-    "url": "https://nesbitt.io/2026/05/25/github-actions-security-in-python-packages.html"
+    "url": "https://github.com/advisories/GHSA-qmg3-hpqr-gqvc"
   },
   {
     "repo": "aquasecurity/trivy-action",
     "date": "2026-03-19",
     "summary": "Tags were force-pushed to a credential-stealing commit after incompletely rotated credentials were reused (CVE-2026-33634).",
-    "url": "https://www.aquasec.com/blog/trivy-supply-chain-attack-what-you-need-to-know/"
+    "fixed_in": "v0.35.0",
+    "url": "https://github.com/advisories/GHSA-69fq-xp46-6x23"
   },
   {
     "repo": "aquasecurity/setup-trivy",
     "date": "2026-03-19",
     "summary": "Tags were force-pushed to a credential-stealing commit in the same incident as trivy-action.",
-    "url": "https://www.aquasec.com/blog/trivy-supply-chain-attack-what-you-need-to-know/"
+    "fixed_in": "v0.2.6",
+    "url": "https://github.com/advisories/GHSA-69fq-xp46-6x23"
   },
   {
     "repo": "checkmarx/kics-github-action",
@@ -41,7 +43,8 @@
     "repo": "xygeni/xygeni-action",
     "date": "2026-03-03",
     "summary": "The v5 tag was moved to a backdoored commit that only existed in an unmerged PR (CVE-2026-31976).",
-    "url": "https://www.stepsecurity.io/blog/xygeni-action-compromised-c2-reverse-shell-backdoor-injected-via-tag-poisoning"
+    "fixed_in": "v6.4.0",
+    "url": "https://github.com/advisories/GHSA-f8q5-h5qh-33mh"
   },
   {
     "repo": "actions-cool/issues-helper",

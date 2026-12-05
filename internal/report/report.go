@@ -111,6 +111,11 @@ func Write(w io.Writer, format string, r *Result, color bool) error {
 // appear as annotations on the pull request diff when wfguard runs in a
 // workflow: critical/high as errors, medium as warnings, the rest as notices.
 func WriteGitHub(w io.Writer, r *Result) error {
+	for _, warn := range r.Warnings {
+		if _, err := fmt.Fprintf(w, "::warning title=wfguard::%s\n", ghData(warn)); err != nil {
+			return err
+		}
+	}
 	for _, f := range r.Visible {
 		level := "notice"
 		switch f.Severity {
@@ -278,9 +283,22 @@ type sarifLog struct {
 type sarifRun struct {
 	Tool              sarifTool     `json:"tool"`
 	Results           []sarifResult `json:"results"`
+	Invocations       []sarifInvoke `json:"invocations,omitempty"`
 	AutomationDetails *struct {
 		ID string `json:"id"`
 	} `json:"automationDetails,omitempty"`
+}
+
+// sarifInvoke carries scan warnings (unparsed files, failed online checks)
+// as tool execution notifications, so a partial scan is visible to consumers.
+type sarifInvoke struct {
+	ExecutionSuccessful bool          `json:"executionSuccessful"`
+	Notifications       []sarifNotice `json:"toolExecutionNotifications"`
+}
+
+type sarifNotice struct {
+	Level   string    `json:"level"`
+	Message sarifText `json:"message"`
 }
 
 type sarifTool struct {
@@ -399,6 +417,13 @@ func WriteSARIF(w io.Writer, r *Result) error {
 			res.Suppressions = []map[string]string{{"kind": kind, "justification": f.SuppressedReason}}
 		}
 		run.Results = append(run.Results, res)
+	}
+	if len(r.Warnings) > 0 {
+		inv := sarifInvoke{ExecutionSuccessful: true}
+		for _, w := range r.Warnings {
+			inv.Notifications = append(inv.Notifications, sarifNotice{Level: "warning", Message: sarifText{Text: w}})
+		}
+		run.Invocations = []sarifInvoke{inv}
 	}
 	log := sarifLog{
 		Schema:  "https://json.schemastore.org/sarif-2.1.0.json",

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -152,6 +153,7 @@ func (c *Client) fetchAdvisories(ctx context.Context, repos []string) (map[strin
 	}
 	for _, typ := range []string{"reviewed", "malware"} {
 		q := url.Values{"ecosystem": {"actions"}, "affects": {strings.Join(repos, ",")}, "type": {typ}, "per_page": {"100"}}
+		q.Del("after")
 		for page := 1; page <= 10; page++ {
 			var raw []struct {
 				GHSA      string  `json:"ghsa_id"`
@@ -168,7 +170,6 @@ func (c *Client) fetchAdvisories(ctx context.Context, repos []string) (map[strin
 					Patched json.RawMessage `json:"first_patched_version"`
 				} `json:"vulnerabilities"`
 			}
-			q.Set("page", fmt.Sprint(page))
 			resp, err := c.getJSON(ctx, "advisories?"+q.Encode(), &raw)
 			if err != nil {
 				return nil, err
@@ -202,9 +203,11 @@ func (c *Client) fetchAdvisories(ctx context.Context, repos []string) (map[strin
 					out[repo] = append(out[repo], *adv)
 				}
 			}
-			if resp == nil || resp.NextPage == 0 {
+			// This endpoint is cursor-paginated (Link: ...after=...).
+			if resp == nil || resp.After == "" {
 				break
 			}
+			q.Set("after", resp.After)
 		}
 	}
 	return out, nil
@@ -255,7 +258,21 @@ func (c *Client) RepoInfo(ctx context.Context, repo string) (rules.RepoInfo, err
 	if err != nil {
 		return rules.RepoInfo{}, err
 	}
-	return rules.RepoInfo{Archived: m.Archived, Exists: m.exists, FullName: m.FullName}, nil
+	info := rules.RepoInfo{Archived: m.Archived, Exists: m.exists, FullName: m.FullName, OwnerExists: true}
+	if !m.exists {
+		owner, _, _ := strings.Cut(repo, "/")
+		info.OwnerExists, err = memoize(c, "owner:"+strings.ToLower(owner), func() (bool, error) {
+			resp, err := c.getJSON(ctx, "users/"+url.PathEscape(owner), nil)
+			if isNotFound(resp, err) {
+				return false, nil
+			}
+			return true, err
+		})
+		if err != nil {
+			return rules.RepoInfo{}, err
+		}
+	}
+	return info, nil
 }
 
 type tag struct {
@@ -299,23 +316,45 @@ func (c *Client) TagsForCommit(ctx context.Context, repo, sha string) ([]string,
 	return out, nil
 }
 
+// maxReachCompares bounds the compare calls spent on one commit.
+const maxReachCompares = 40
+
 // CommitReachable reports whether sha belongs to repo's own history: it is
-// tagged, or an ancestor of the default branch or of one of the 10 newest
-// tags. Commits that only exist in forks fail all three checks.
+// tagged, or an ancestor of a branch or of one of the 10 newest tags.
+// Commits that only exist in the fork network fail all of these.
+//
+// The answer is conservative: when the repository has more branches than
+// can be checked, an unmatched commit is reported as reachable, because a
+// false "impostor" verdict is worse than a missed one.
 func (c *Client) CommitReachable(ctx context.Context, repo, sha string) (bool, error) {
 	return memoize(c, "reach:"+repo+"@"+sha, func() (bool, error) {
 		if tags, err := c.TagsForCommit(ctx, repo, sha); err == nil && len(tags) > 0 {
 			return true, nil
 		}
 		m, err := c.repoMeta(ctx, repo)
-		if err != nil || !m.exists {
-			return false, fmt.Errorf("repository %s unavailable: %v", repo, err)
+		if err != nil {
+			return false, err
+		}
+		if !m.exists {
+			return false, fmt.Errorf("repository %s not found or not visible", repo)
+		}
+		branches, complete, err := c.branches(ctx, repo)
+		if err != nil {
+			return false, err
 		}
 		bases := []string{m.DefaultBranch}
+		for _, b := range branches {
+			if b != m.DefaultBranch {
+				bases = append(bases, b)
+			}
+		}
 		if ts, err := c.tags(ctx, repo); err == nil {
 			for i := 0; i < len(ts) && i < 10; i++ {
 				bases = append(bases, ts[i].Name)
 			}
+		}
+		if len(bases) > maxReachCompares {
+			bases, complete = bases[:maxReachCompares], false
 		}
 		for _, base := range bases {
 			var cmp struct {
@@ -332,9 +371,41 @@ func (c *Client) CommitReachable(ctx context.Context, repo, sha string) (bool, e
 				return true, nil
 			}
 		}
-		return false, nil
+		return !complete, nil
 	})
 }
+
+// branches lists up to 100 branch names, release-style names first, and
+// reports whether that is the complete list.
+func (c *Client) branches(ctx context.Context, repo string) ([]string, bool, error) {
+	type res struct {
+		names    []string
+		complete bool
+	}
+	r, err := memoize(c, "branches:"+repo, func() (res, error) {
+		var bs []struct {
+			Name string `json:"name"`
+		}
+		resp, err := c.getJSON(ctx, fmt.Sprintf("repos/%s/branches?per_page=100", repo), &bs)
+		if err != nil {
+			return res{}, err
+		}
+		out := res{complete: resp == nil || resp.NextPage == 0}
+		var rest []string
+		for _, b := range bs {
+			if releaseBranchRe.MatchString(b.Name) {
+				out.names = append(out.names, b.Name)
+			} else {
+				rest = append(rest, b.Name)
+			}
+		}
+		out.names = append(out.names, rest...)
+		return out, nil
+	})
+	return r.names, r.complete, err
+}
+
+var releaseBranchRe = regexp.MustCompile(`(?i)^(main|master|release|releases/|stable|v?\d)`)
 
 // ResolveRef resolves repo@ref to a commit SHA and the most specific version
 // tag pointing at it (e.g. "v4" -> sha of v4.2.2, "v4.2.2").

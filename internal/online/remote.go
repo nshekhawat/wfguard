@@ -19,6 +19,10 @@ type RemoteRepo struct {
 	DefaultBranch string
 	Ref           string
 	FS            fs.FS
+	// Truncated is set when the repository tree was too large for one API
+	// response. Workflows are still complete (fetched separately); nested
+	// action.yml files may be missing.
+	Truncated bool
 }
 
 // RepoSummary is a repository listed in an organization.
@@ -82,6 +86,32 @@ func (c *Client) FetchRepo(ctx context.Context, fullName, ref string) (*RemoteRe
 	if err != nil {
 		return nil, err
 	}
+	if tree.Truncated {
+		// The recursive listing was cut off. Workflows are what matter most,
+		// so list their directory directly and merge it in.
+		var sub struct {
+			Tree []struct {
+				Path string `json:"path"`
+				Type string `json:"type"`
+				SHA  string `json:"sha"`
+				Size int    `json:"size"`
+			} `json:"tree"`
+		}
+		resp, err := c.getJSON(ctx, fmt.Sprintf("repos/%s/git/trees/%s", fullName, url.PathEscape(ref+":.github/workflows")), &sub)
+		if err != nil && !isNotFound(resp, err) {
+			return nil, err
+		}
+		have := map[string]bool{}
+		for _, e := range tree.Tree {
+			have[e.Path] = true
+		}
+		for _, e := range sub.Tree {
+			e.Path = ".github/workflows/" + e.Path
+			if !have[e.Path] {
+				tree.Tree = append(tree.Tree, e)
+			}
+		}
+	}
 	notable := map[string]bool{}
 	for _, n := range ingest.NotableFiles {
 		notable[n] = true
@@ -119,7 +149,7 @@ func (c *Client) FetchRepo(ctx context.Context, fullName, ref string) (*RemoteRe
 		}
 		mfs[e.Path] = &fstest.MapFile{Data: data}
 	}
-	return &RemoteRepo{FullName: m.FullName, DefaultBranch: m.DefaultBranch, Ref: ref, FS: mfs}, nil
+	return &RemoteRepo{FullName: m.FullName, DefaultBranch: m.DefaultBranch, Ref: ref, FS: mfs, Truncated: tree.Truncated}, nil
 }
 
 func skipped(p string) bool {

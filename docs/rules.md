@@ -485,7 +485,7 @@ CWE: CWE-250, CWE-668
 
 **Possible secret exfiltration or malicious payload** — default severity `high`, confidence `medium`.
 
-Script reads runner memory or environment dumps, encodes secrets, or sends secrets to a network endpoint.
+Script reads runner memory or environment dumps, encodes secrets, or sends the secret set to a network endpoint.
 
 #### Why it matters
 

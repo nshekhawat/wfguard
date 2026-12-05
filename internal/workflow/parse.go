@@ -21,6 +21,7 @@ func Parse(path string, src []byte, kind FileKind) (*Workflow, error) {
 		Path:  path,
 		Kind:  kind,
 		Lines: strings.Split(strings.ReplaceAll(string(src), "\r\n", "\n"), "\n"),
+		CRLF:  strings.Contains(string(src), "\r\n"),
 	}
 	if len(doc.Content) == 0 {
 		return nil, fmt.Errorf("empty document")
@@ -61,6 +62,8 @@ func parseWorkflow(w *Workflow, root *yaml.Node) {
 			w.Permissions = parsePermissions(k, v)
 		case "env":
 			w.Env = parseEnv(k, v)
+		case "defaults":
+			w.DefaultShell = defaultShell(v)
 		case "jobs":
 			if v.Kind != yaml.MappingNode {
 				return
@@ -153,6 +156,21 @@ func parseMap(v *yaml.Node) Map {
 	return m
 }
 
+// defaultShell reads run.shell from a `defaults:` mapping.
+func defaultShell(v *yaml.Node) string {
+	var sh string
+	forEachPair(v, func(k, rv *yaml.Node) {
+		if k.Value == "run" {
+			forEachPair(rv, func(sk, sv *yaml.Node) {
+				if sk.Value == "shell" {
+					sh = sv.Value
+				}
+			})
+		}
+	})
+	return sh
+}
+
 func parseJob(w *Workflow, k, v *yaml.Node) *Job {
 	j := &Job{ID: k.Value, Pos: pos(k), Workflow: w}
 	forEachPair(v, func(jk, jv *yaml.Node) {
@@ -177,6 +195,8 @@ func parseJob(w *Workflow, k, v *yaml.Node) *Job {
 			j.Permissions = parsePermissions(jk, jv)
 		case "env":
 			j.Env = parseEnv(jk, jv)
+		case "defaults":
+			j.DefaultShell = defaultShell(jv)
 		case "needs":
 			j.Needs = scalarList(jv)
 		case "environment":
@@ -267,12 +287,56 @@ func parseSteps(j *Job, v *yaml.Node) []*Step {
 
 // PosIn returns the position of byte offset off inside scalar node n.
 // Block scalars (| and >) start on the line after the indicator.
+// posInFolded locates offset off of a folded (`>`) scalar in the source.
+// Folding joins source lines, so newlines in the value do not map to source
+// lines; instead the token at off is searched for in the block's lines.
+func (w *Workflow) posInFolded(n *yaml.Node, off int) (Pos, bool) {
+	needle := n.Value[off:]
+	if i := strings.IndexAny(needle, " \t\n"); i >= 0 {
+		needle = needle[:i]
+	}
+	if needle == "" {
+		return Pos{}, false
+	}
+	skip := strings.Count(n.Value[:off], needle)
+	indent := -1
+	for line := n.Line + 1; line <= len(w.Lines); line++ {
+		src := w.Line(line)
+		if strings.TrimSpace(src) == "" {
+			continue
+		}
+		ind := len(src) - len(strings.TrimLeft(src, " "))
+		if indent < 0 {
+			indent = ind
+		} else if ind < indent {
+			break // end of the block
+		}
+		for from := 0; ; {
+			i := strings.Index(src[from:], needle)
+			if i < 0 {
+				break
+			}
+			if skip == 0 {
+				return Pos{Line: line, Col: from + i + 1}, true
+			}
+			skip--
+			from += i + len(needle)
+		}
+	}
+	return Pos{}, false
+}
+
 func (w *Workflow) PosIn(n *yaml.Node, off int) Pos {
 	if n == nil {
 		return Pos{}
 	}
 	if off < 0 || off > len(n.Value) {
 		return pos(n)
+	}
+	if n.Style&yaml.FoldedStyle != 0 {
+		if p, ok := w.posInFolded(n, off); ok {
+			return p
+		}
 	}
 	before := n.Value[:off]
 	nl := strings.Count(before, "\n")

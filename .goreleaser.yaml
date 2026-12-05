@@ -21,6 +21,9 @@ archives:
 checksum:
   name_template: checksums.txt
 
+release:
+  draft: true # published by release.yml after provenance is attested
+
 changelog:
   use: github
   sort: asc

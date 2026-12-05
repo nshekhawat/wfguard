@@ -61,6 +61,8 @@ func (UnpinnedAction) Meta() Meta {
 
 var branchRefRe = regexp.MustCompile(`^(main|master|develop|dev|trunk|latest|head|release|stable|nightly)$`)
 
+var slsaTagRe = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+
 func (r UnpinnedAction) Check(c *Context) []findings.Finding {
 	m := r.Meta()
 	lock := c.Repo.Files[".github/workflows/actions.lock"]
@@ -73,6 +75,11 @@ func (r UnpinnedAction) Check(c *Context) []findings.Finding {
 		repo := workflow.ActionRepo(a.uses)
 		if len(c.Compromised.Lookup(repo)) > 0 {
 			continue // compromised-action reports these at higher severity
+		}
+		// The SLSA generator's reusable workflows verify their own ref and
+		// must be called by release tag; pinning them to a SHA breaks them.
+		if a.step == nil && repo == "slsa-framework/slsa-github-generator" && slsaTagRe.MatchString(ref) {
+			continue
 		}
 		f := c.New(m, a.wf, a.job, a.step, a.pos)
 		trusted := c.trusted(a.uses)
@@ -192,7 +199,9 @@ func (r KnownVulnerableAction) Check(c *Context) []findings.Finding {
 		repo := workflow.ActionRepo(a.uses)
 		advs, ok := cache[repo]
 		if !ok {
-			advs, _ = c.Online.Advisories(c.Ctx, repo)
+			var err error
+			advs, err = c.Online.Advisories(c.Ctx, repo)
+			c.OnlineError(m.ID, err)
 			cache[repo] = advs
 		}
 		if len(advs) == 0 {
@@ -218,8 +227,14 @@ func (r KnownVulnerableAction) Check(c *Context) []findings.Finding {
 			}
 			f.Evidence = "uses: " + a.uses + "\n# " + adv.URL
 			f.Fix = "Upgrade to a patched version"
-			if len(adv.Patched) > 0 && adv.Patched[0] != "" {
-				f.Fix += " (" + strings.Join(adv.Patched, ", ") + ")"
+			var patched []string
+			for _, v := range adv.Patched {
+				if v != "" {
+					patched = append(patched, v)
+				}
+			}
+			if len(patched) > 0 {
+				f.Fix += " (" + strings.Join(patched, ", ") + ")"
 			}
 			f.Fix += " and pin it by SHA."
 			out = append(out, f)
@@ -293,6 +308,7 @@ func (r ImpostorCommit) Check(c *Context) []findings.Finding {
 		if !ok {
 			r, err := c.Online.CommitReachable(c.Ctx, repo, ref)
 			if err != nil {
+				c.OnlineError(m.ID, err)
 				continue
 			}
 			seen[key], reach = r, r
@@ -336,6 +352,7 @@ func (r ArchivedAction) Check(c *Context) []findings.Finding {
 		if !ok {
 			ri, err := c.Online.RepoInfo(c.Ctx, repo)
 			if err != nil {
+				c.OnlineError(m.ID, err)
 				cache[repo] = nil
 				continue
 			}
@@ -347,9 +364,18 @@ func (r ArchivedAction) Check(c *Context) []findings.Finding {
 		}
 		f := c.New(m, a.wf, a.job, a.step, a.pos)
 		switch {
-		case !info.Exists:
+		case !info.Exists && !info.OwnerExists:
 			f.Severity = findings.High
-			f.Message = fmt.Sprintf("`%s` does not exist; the name can be registered by anyone (repojacking).", repo)
+			f.Message = fmt.Sprintf("The owner of `%s` does not exist; the name can be registered by anyone (repojacking).", repo)
+		case !info.Exists:
+			// GitHub answers 404 for private and internal repositories the
+			// token cannot see, so this is not proof the action is gone.
+			owner, _, _ := strings.Cut(repo, "/")
+			if c.trusted(a.uses) || strings.EqualFold(owner, c.Repo.Owner) {
+				continue
+			}
+			f.Severity, f.Confidence = findings.Low, findings.ConfLow
+			f.Message = fmt.Sprintf("`%s` was not found: it is deleted, or private and not visible to this token.", repo)
 		case info.FullName != "" && !strings.EqualFold(info.FullName, repo):
 			f.Message = fmt.Sprintf("`%s` redirects to `%s`; the old name can be re-registered (repojacking).", repo, info.FullName)
 		case info.Archived:
@@ -436,7 +462,9 @@ func (RemoteScriptExecution) Meta() Meta {
 	}
 }
 
-var pipeShellRe = regexp.MustCompile(`(?i)(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(-E\s+)?(ba|z|da)?sh\b|(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(python3?|node|perl|ruby)\b|\b(ba)?sh\s+<\(\s*(curl|wget)|\b(iex|Invoke-Expression)\b[^\n]*(DownloadString|iwr|Invoke-WebRequest|irm|Invoke-RestMethod)`)
+var inlineCodeFlagRe = regexp.MustCompile(`^[ \t]+-(c|e|m|ne|pe|n|p)\b`)
+
+var pipeShellRe = regexp.MustCompile(`(?i)\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(-E\s+)?(ba|z|da)?sh\b|\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(python3?|node|perl|ruby)\b|\b(ba)?sh\s+<\(\s*(curl|wget)|\b(iex|Invoke-Expression)\b[^\n]*(DownloadString|iwr|Invoke-WebRequest|irm|Invoke-RestMethod)`)
 
 func (r RemoteScriptExecution) Check(c *Context) []findings.Finding {
 	m := r.Meta()
@@ -445,7 +473,15 @@ func (r RemoteScriptExecution) Check(c *Context) []findings.Finding {
 		if !st.IsRun() {
 			return
 		}
-		loc := pipeShellRe.FindStringIndex(st.Run)
+		var loc []int
+		for _, l := range pipeShellRe.FindAllStringIndex(st.Run, -1) {
+			// `curl ... | python3 -c '...'` (or node -e, perl -ne, ...) runs
+			// inline code over the response as data; it does not execute it.
+			if !inlineCodeFlagRe.MatchString(st.Run[l[1]:]) {
+				loc = l
+				break
+			}
+		}
 		if loc == nil {
 			return
 		}

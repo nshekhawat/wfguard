@@ -86,6 +86,7 @@ func Apply(ctx context.Context, repo *workflow.Repo, fs []findings.Finding, opts
 		envAdds := map[*workflow.Step]map[string]string{} // step -> VAR -> expr
 		pinned := map[int]bool{}
 		injected := map[int]bool{}
+		var fixed []findings.Finding // findings an edit claims to resolve
 		for _, f := range byFile[path] {
 			j, st := locate(wf, f)
 			switch f.RuleID {
@@ -97,6 +98,7 @@ func Apply(ctx context.Context, repo *workflow.Repo, fs []findings.Finding, opts
 				}
 				if c != nil {
 					changes = append(changes, *c)
+					fixed = append(fixed, f)
 				}
 			case "artipacked":
 				if st == nil {
@@ -107,6 +109,7 @@ func Apply(ctx context.Context, repo *workflow.Repo, fs []findings.Finding, opts
 					continue
 				}
 				changes = append(changes, Change{f.RuleID, path, st.UsesPos.Line, "set persist-credentials: false"})
+				fixed = append(fixed, f)
 			case "expression-injection", "input-injection":
 				if st == nil {
 					continue
@@ -118,6 +121,7 @@ func Apply(ctx context.Context, repo *workflow.Repo, fs []findings.Finding, opts
 				}
 				if c != nil {
 					changes = append(changes, *c)
+					fixed = append(fixed, f)
 				}
 			}
 		}
@@ -126,6 +130,7 @@ func Apply(ctx context.Context, repo *workflow.Repo, fs []findings.Finding, opts
 				res.Skipped = append(res.Skipped, Skip{"expression-injection", path, st.Pos.Line, err.Error()})
 				// Drop the replacements for this step: they'd reference undefined vars.
 				changes = dropStep(changes, st)
+				fixed = dropFindings(fixed, st)
 				e.dropRange(st.Pos.Line, stepEnd(wf, st))
 			}
 		}
@@ -133,7 +138,7 @@ func Apply(ctx context.Context, repo *workflow.Repo, fs []findings.Finding, opts
 			continue
 		}
 		out := e.render()
-		if err := verify(repo, wf, out, byFile[path], opts.Verify); err != nil {
+		if err := verify(repo, wf, out, fixed, opts.Verify); err != nil {
 			for _, c := range changes {
 				res.Skipped = append(res.Skipped, Skip{c.RuleID, path, c.Line, "verification failed: " + err.Error()})
 			}
@@ -141,9 +146,23 @@ func Apply(ctx context.Context, repo *workflow.Repo, fs []findings.Finding, opts
 		}
 		res.Before[path] = strings.Join(wf.Lines, "\n")
 		res.After[path] = out
+		if wf.CRLF { // keep the file's line endings
+			res.Before[path] = strings.ReplaceAll(res.Before[path], "\n", "\r\n")
+			res.After[path] = strings.ReplaceAll(out, "\n", "\r\n")
+		}
 		res.Changes = append(res.Changes, changes...)
 	}
 	return res
+}
+
+func dropFindings(fs []findings.Finding, st *workflow.Step) []findings.Finding {
+	out := fs[:0]
+	for _, f := range fs {
+		if f.Line < st.Pos.Line || f.Line > stepEnd(st.Job.Workflow, st) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func dropStep(cs []Change, st *workflow.Step) []Change {
@@ -180,6 +199,15 @@ func verify(repo *workflow.Repo, wf *workflow.Workflow, content string, targeted
 			}
 		}
 		return m
+	}
+	still := map[string]bool{}
+	for _, f := range after {
+		still[f.Fingerprint] = true
+	}
+	for _, f := range targeted {
+		if f.Fingerprint != "" && still[f.Fingerprint] {
+			return fmt.Errorf("%s is still reported after the edit", f.RuleID)
+		}
 	}
 	b, a := count(before), count(after)
 	for k, n := range a {
@@ -282,8 +310,28 @@ func pin(ctx context.Context, e *editor, wf *workflow.Workflow, j *workflow.Job,
 
 // ---- persist-credentials ------------------------------------------------------
 
+// needsGitCredsRe matches later steps that rely on the credentials
+// actions/checkout leaves in .git/config.
+var needsGitCredsRe = regexp.MustCompile(`\bgit\s+(-\S+\s+)*(push|fetch|pull|clone|submodule|ls-remote|remote\s+update)\b|\b(semantic-release|release-it|lerna\s+(publish|version)|changeset\s+(publish|tag)|mike\s+deploy|mkdocs\s+gh-deploy|gh-pages)\b`)
+
+var gitPushActions = map[string]bool{
+	"stefanzweifel/git-auto-commit-action": true, "ad-m/github-push-action": true,
+	"endbug/add-and-commit": true, "peter-evans/create-pull-request": true,
+	"peaceiris/actions-gh-pages": true, "jamesives/github-pages-deploy-action": true,
+	"actions-js/push": true, "cycjimmy/semantic-release-action": true,
+	"googleapis/release-please-action": true, "changesets/action": true,
+}
+
 func persistCredentials(e *editor, st *workflow.Step) error {
 	wf := st.Job.Workflow
+	for _, later := range st.Job.Steps {
+		if later.Index <= st.Index {
+			continue
+		}
+		if needsGitCredsRe.MatchString(later.Run) || gitPushActions[strings.ToLower(later.ActionName())] || workflow.IsLocalUses(later.Uses) {
+			return fmt.Errorf("a later step (%d) may use git credentials (push/fetch); set persist-credentials manually", later.Index+1)
+		}
+	}
 	if kv, ok := st.With.Get("persist-credentials"); ok {
 		return fmt.Errorf("persist-credentials is explicitly %q; leaving as is", kv.Value)
 	}
@@ -323,7 +371,7 @@ func envIndirection(e *editor, wf *workflow.Workflow, st *workflow.Step, f findi
 			sinks = append(sinks, sink{kv.Value, func(o int) workflow.Pos { return wf.PosIn(kv.Node, o) }, true})
 		}
 	}
-	pwsh := strings.Contains(strings.ToLower(st.Shell), "pwsh") || strings.Contains(strings.ToLower(st.Shell), "powershell")
+	shell := st.EffectiveShell()
 	var moved []string
 	for _, s := range sinks {
 		for _, ex := range workflow.Expressions(s.text) {
@@ -344,20 +392,40 @@ func envIndirection(e *editor, wf *workflow.Workflow, st *workflow.Step, f findi
 			if idx < 0 {
 				return nil, fmt.Errorf("could not locate expression in source (quoted scalar?)")
 			}
-			if !s.js && !pwsh && strings.Count(line[:idx], "'")%2 == 1 {
-				return nil, fmt.Errorf("expression is inside single quotes; rewrite manually")
-			}
+			before, after := line[:idx], line[idx+len(raw):]
 			v := varName(ex.Text)
 			if existing, ok := st.Env.Entries.Get(v); ok && !strings.Contains(existing.Value, ex.Text) {
 				v += "_VALUE"
 			}
-			ref := "${" + v + "}"
-			switch {
-			case s.js:
-				ref = "process.env." + v
-			case pwsh:
-				ref = "$env:" + v
+			old, ref := raw, ""
+			if s.js {
+				var err error
+				if old, ref, err = jsRef(before, raw, after, v); err != nil {
+					return nil, err
+				}
+			} else {
+				if shell != "posix" && shell != "pwsh" {
+					if shell == "" {
+						return nil, fmt.Errorf("cannot determine the step's shell; rewrite manually")
+					}
+					return nil, fmt.Errorf("shell %q is not supported; rewrite manually", shell)
+				}
+				if heredocRe.MatchString(s.text[:ex.Offset]) {
+					return nil, fmt.Errorf("expression follows a heredoc; rewrite manually")
+				}
+				if oddQuotes(before, '\'') {
+					return nil, fmt.Errorf("expression is inside single quotes; rewrite manually")
+				}
+				switch {
+				case shell == "pwsh":
+					ref = "${env:" + v + "}"
+				case oddQuotes(before, '"'):
+					ref = "${" + v + "}"
+				default:
+					ref = `"${` + v + `}"`
+				}
 			}
+			raw = old
 			e.replaceOnLine(p.Line, raw, ref)
 			if adds[st] == nil {
 				adds[st] = map[string]string{}
@@ -371,6 +439,49 @@ func envIndirection(e *editor, wf *workflow.Workflow, st *workflow.Step, f findi
 	}
 	done[f.Line] = true
 	return &Change{f.RuleID, wf.Path, f.Line, "moved to env: " + strings.Join(moved, ", ")}, nil
+}
+
+var heredocRe = regexp.MustCompile("<<[-~]?\\s*['\"\\\\]?[A-Za-z_]")
+
+// oddQuotes reports whether s contains an odd number of unescaped q, i.e.
+// whether text following s on the same line is inside a q-quoted string.
+func oddQuotes(s string, q byte) bool {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == q {
+			n++
+		}
+	}
+	return n%2 == 1
+}
+
+// jsRef decides how an expression inside a github-script body is replaced.
+// It returns the text to replace and its replacement:
+//
+//	"${{ x }}"        ->  process.env.X       (whole string literal)
+//	`a ${{ x }} b`    ->  `a ${process.env.X} b`
+//	foo(${{ x }})     ->  foo(process.env.X)
+//
+// An expression embedded in a longer '...' or "..." literal is refused.
+func jsRef(before, raw, after, v string) (old, ref string, err error) {
+	sq, dq, bt := oddQuotes(before, '\''), oddQuotes(before, '"'), oddQuotes(before, '`')
+	if n := len(before); n > 0 && after != "" && before[n-1] == after[0] {
+		q := before[n-1]
+		if (q == '\'' && sq && !dq && !bt) || (q == '"' && dq && !sq && !bt) || (q == '`' && bt && !sq && !dq) {
+			return string(q) + raw + string(q), "process.env." + v, nil
+		}
+	}
+	switch {
+	case !sq && !dq && !bt:
+		return raw, "process.env." + v, nil
+	case bt && !sq && !dq:
+		return raw, "${process.env." + v + "}", nil
+	}
+	return "", "", fmt.Errorf("expression is embedded in a JavaScript string literal; rewrite manually")
 }
 
 func varName(expr string) string {

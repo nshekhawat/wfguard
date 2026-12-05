@@ -79,6 +79,9 @@ func runFix(ctx context.Context, stdout io.Writer, target string, f *fixFlags) e
 	if repo == nil {
 		return errs[0]
 	}
+	for _, e := range errs {
+		fmt.Fprintln(os.Stderr, "warning: skipped (parse error):", e)
+	}
 	cfg, err := config.Load(f.configPath, target)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
@@ -98,7 +101,7 @@ func runFix(ctx context.Context, stdout io.Writer, target string, f *fixFlags) e
 	scan := func(r *workflow.Repo) []findings.Finding { return engine.Run(ctx, r, "", opts) }
 
 	all := scan(repo)
-	engine.Suppress(all, repo, cfg, nil, time.Now())
+	engine.Suppress(all, repo, cfg, time.Now(), true)
 	only := map[string]bool{}
 	for _, id := range parseCSV(f.only) {
 		only[id] = true

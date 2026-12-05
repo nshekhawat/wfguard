@@ -150,9 +150,12 @@ func (w Warning) String() string {
 	return w.Msg
 }
 
-// Suppress marks findings suppressed by config ignores and inline comments.
-// now is injected for testability.
-func (c *Config) Suppress(fs []findings.Finding, repo *workflow.Repo, now time.Time) []Warning {
+// Suppress marks findings suppressed by config ignores and, when
+// trustInline is set, inline comments. Inline comments must not be trusted
+// for repositories the user does not control (remote and org scans): the
+// scanned repository could silence its own findings. now is injected for
+// testability.
+func (c *Config) Suppress(fs []findings.Finding, repo *workflow.Repo, now time.Time, trustInline bool) []Warning {
 	var warns []Warning
 	active := c.Ignore[:0:0]
 	for _, ig := range c.Ignore {
@@ -165,7 +168,10 @@ func (c *Config) Suppress(fs []findings.Finding, repo *workflow.Repo, now time.T
 		}
 		active = append(active, ig)
 	}
-	inline, iw := inlineIgnores(repo)
+	inline, iw := map[inlineKey]*directive{}, []Warning(nil)
+	if trustInline {
+		inline, iw = inlineIgnores(repo)
+	}
 	warns = append(warns, iw...)
 
 	for i := range fs {

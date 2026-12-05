@@ -138,6 +138,10 @@ type Workflow struct {
 	Kind  FileKind // workflow or action
 	Name  string
 	Lines []string // raw source lines (index 0 == line 1)
+	CRLF  bool     // source used CRLF line endings
+
+	// DefaultShell is defaults.run.shell.
+	DefaultShell string
 
 	On          Triggers
 	Permissions Permissions
@@ -178,16 +182,18 @@ func (w *Workflow) Line(n int) string {
 // Job is one job in a workflow. Composite actions are modelled as a workflow
 // with a single synthetic job whose ID is "(composite)".
 type Job struct {
-	ID          string
-	Name        string
-	Pos         Pos
-	If          string
-	IfPos       Pos
-	RunsOn      []string
-	RunsOnPos   Pos
-	Permissions Permissions
-	Env         Env
-	Needs       []string
+	ID        string
+	Name      string
+	Pos       Pos
+	If        string
+	IfPos     Pos
+	RunsOn    []string
+	RunsOnPos Pos
+	// DefaultShell is the job's defaults.run.shell.
+	DefaultShell string
+	Permissions  Permissions
+	Env          Env
+	Needs        []string
 
 	// Environment is the deployment environment name ("" if none).
 	Environment    string
@@ -393,4 +399,47 @@ func scalarList(n *yaml.Node) []string {
 		return out
 	}
 	return nil
+}
+
+// EffectiveShell returns the shell family a run step executes in: "posix"
+// (bash/sh), "pwsh" (pwsh/powershell), another shell's name as written
+// (python, cmd, ...), or "" when it cannot be determined (for example a
+// matrix-driven runs-on with no explicit shell).
+func (s *Step) EffectiveShell() string {
+	sh := s.Shell
+	if sh == "" && s.Job != nil {
+		sh = s.Job.DefaultShell
+		if sh == "" && s.Job.Workflow != nil {
+			sh = s.Job.Workflow.DefaultShell
+		}
+	}
+	if sh != "" {
+		f := strings.Fields(strings.ToLower(sh))
+		if len(f) == 0 || strings.Contains(sh, "${{") {
+			return ""
+		}
+		switch f[0] {
+		case "bash", "sh":
+			return "posix"
+		case "pwsh", "powershell":
+			return "pwsh"
+		}
+		return f[0]
+	}
+	if s.Job == nil || len(s.Job.RunsOn) == 0 {
+		return ""
+	}
+	if s.Job.Workflow != nil && s.Job.Workflow.Kind == KindAction {
+		return "" // composite steps must declare a shell
+	}
+	for _, l := range s.Job.RunsOn {
+		l = strings.ToLower(l)
+		if strings.Contains(l, "${{") {
+			return ""
+		}
+		if strings.Contains(l, "windows") {
+			return "pwsh"
+		}
+	}
+	return "posix"
 }
