@@ -76,7 +76,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: nshekhawat/wfguard@ea28dfdb027324dd5144cc1c79095f311f6c8021 # v2.0.1
+      - uses: nshekhawat/wfguard@f8abe5a38e554e36ce8f98b80ae50908759ce616 # v2.1.0
         with:
           sarif: wfguard.sarif
       - if: ${{ !cancelled() && github.event_name == 'push' }}
@@ -111,7 +111,7 @@ To handle an alert:
 ```yaml
 repos:
   - repo: https://github.com/nshekhawat/wfguard
-    rev: v2.0.1
+    rev: v2.1.0
     hooks:
       - id: wfguard
 ```
