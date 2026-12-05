@@ -15,7 +15,7 @@ inputs:
     # part of this file, pinning the action to a commit SHA also pins the
     # binary it installs.
     description: wfguard release to install
-    default: v2.0.0
+    default: v2.0.1
   min-severity:
     description: Report findings at or above this severity (critical|high|medium|low|info)
     default: high
@@ -104,5 +104,7 @@ runs:
         fi
         # EXTRA_ARGS is split on whitespace on purpose: it carries flags.
         # shellcheck disable=SC2086
-        wfguard scan "$SCAN_PATH" --format "$formats" "${out[@]}" \
+        # ${out[@]+...}: macOS runners ship bash 3.2, where expanding an empty
+        # array under `set -u` is an "unbound variable" error.
+        wfguard scan "$SCAN_PATH" --format "$formats" ${out[@]+"${out[@]}"} \
           --min-severity "$MIN_SEVERITY" --fail-on "$FAIL_ON" $EXTRA_ARGS

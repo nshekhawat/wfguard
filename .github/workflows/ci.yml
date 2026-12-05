@@ -58,3 +58,36 @@ jobs:
         with:
           sarif_file: wfguard.sarif
           category: wfguard
+
+  # Run this checkout's action.yml on every runner OS. The binary comes from
+  # a published release (the action's own default may name a release that
+  # does not exist yet); the shell logic under test is this commit's.
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: action without SARIF
+        uses: ./
+        with:
+          version: v2.0.0
+          min-severity: low
+          fail-on: medium
+      - name: action with SARIF
+        id: sarif
+        uses: ./
+        with:
+          version: v2.0.0
+          sarif: wfguard results.sarif
+      - name: SARIF written where the output says
+        shell: bash
+        env:
+          SARIF: ${{ steps.sarif.outputs.sarif }}
+        run: test -s "$SARIF"
