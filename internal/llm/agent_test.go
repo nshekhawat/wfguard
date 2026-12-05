@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/internal/llm"
+	"github.com/nshekhawat/wfguard/v2/internal/llm"
 )
 
 // fakeGenerator returns scripted responses, captures requests, and records
@@ -256,12 +256,5 @@ func TestAgent_Run_MultipleToolCallsInOneTurn(t *testing.T) {
 	}
 	if results[0].CallID != "a" || results[1].CallID != "b" {
 		t.Errorf("call IDs not preserved in result turn: %+v", results)
-	}
-}
-
-func TestAgent_NewAgent_DefaultModel(t *testing.T) {
-	a := llm.NewAgent(&fakeGenerator{}, &stubDispatcher{}, "", "sys")
-	if a.ModelID != llm.DefaultModel {
-		t.Errorf("default ModelID = %q, want %q", a.ModelID, llm.DefaultModel)
 	}
 }

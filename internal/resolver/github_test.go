@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/go-github/v66/github"
 
-	"github.com/nshekhawat/wfguard/internal/resolver"
+	"github.com/nshekhawat/wfguard/v2/internal/resolver"
 )
 
 // fakeGitHub spins up an httptest server that mimics the small surface of

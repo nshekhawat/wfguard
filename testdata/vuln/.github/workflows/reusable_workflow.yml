@@ -2,7 +2,7 @@
 # into a run body. Any caller can make `tag` an arbitrary shell payload.
 #
 # Expected wfguard findings:
-#   - severity: high, kind: reusable-workflow-input-injection
+#   - severity: high, kind: input-injection
 
 name: Tag a release (reusable)
 on:

@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 func fpos(f findings.Finding) workflow.Pos { return workflow.Pos{Line: f.Line, Col: f.Column} }

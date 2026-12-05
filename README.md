@@ -1,281 +1,245 @@
 # wfguard
 
-> Audit GitHub Actions workflows for supply-chain attack patterns,
-> powered by **Google Gemma 4** for cross-file taint analysis.
+**A security scanner for GitHub Actions that reports exploitable risks, not just style issues, and fixes them safely.**
 
-`wfguard` combines a fast, deterministic rules pass over your workflow YAML
-with an LLM agent loop that reasons about *patterns* — the kind of multi-hop
-"this PR-controlled input flows into that shell exec" analysis a regex can't
-catch but a long-context language model can.
+wfguard reads your workflows and composite actions the way an attacker does. It works out who can trigger each job, what that job can reach, and whether attacker-controlled data can get there. Every finding includes the exact line, why it is exploitable, and a concrete fix. `wfguard fix` can apply many of those fixes for you, and it re-scans each edit to confirm the fix works.
 
-## About this project
+Analysis is deterministic by default: no model provider is contacted and no source leaves your machine. An optional LLM pass (`--llm`) can be added for cross-file review.
 
-This is a submission to the [**Gemma 4 Challenge — Build with Gemma 4**](https://dev.to/devteam/join-the-gemma-4-challenge-3000-prize-pool-for-ten-winners-23in)
-on dev.to. The agent loop is built **specifically around Gemma 4** (`gemma-4-31b-it`
-by default), and the project is designed to demonstrate the model-selection
-trade-offs across the Gemma 4 family: E4B (small, fast), 26B-A4B (MoE),
-and 31B Dense (the strongest reasoning, used as the primary).
+```text
+ CRITICAL   untrusted-checkout
+    .github/workflows/pr-preview.yml:18:15  job build › step 2 (Checkout PR)
+    pull_request_target checks out the PR head and then runs `npm ci`; the fork's code
+    executes with secrets.NPM_TOKEN and a write token in reach.
+    → Use `pull_request` for the build, and hand artifacts to a separate privileged
+      workflow_run job that never executes them.
+```
 
-You can run it two ways:
+## Why
 
-- **Hosted Gemini API** — uses `gemma-4-31b-it` over `google.golang.org/genai`. Best results, paid.
-- **Local LLM** — uses any OpenAI-compatible server (LM Studio, vLLM, llama.cpp's openai server). Free, slower, smaller models.
+Attacks on CI/CD supply chains now happen every week. Compromised actions, poisoned caches, pwn requests and hijacked AI agents have leaked secrets and published malicious releases at well-known projects. wfguard's rules come from those incidents. They aim for few false positives and high signal:
 
-The rule taxonomy, design rationale, and 14-day implementation plan live in [DESIGN.md](./DESIGN.md).
+- **Context-aware severity.** A risky pattern is critical under `pull_request_target`, `workflow_run` or `issue_comment`. The same pattern is lower under fork-only `pull_request` events, and lower again behind a real gate such as a same-repo check, `author_association`, or an environment with required reviewers.
+- **Cross-file taint.** Untrusted input is followed through reusable workflows (`workflow_call`) and local composite actions, including the `$/` same-repository syntax.
+- **Online verification (optional).** wfguard checks GitHub Security Advisories for the `actions` ecosystem and flags impostor commits (SHA pins that point into a fork network) and archived or moved action repositories. The API calls are batched and memoised.
+- **Built for teams.** It has policy files, inline suppressions that require a reason, baselines, SARIF for code scanning, organisation-wide scans, an Actions inventory, and checks of repository and organisation settings.
 
----
+## Install
+
+```sh
+# Go 1.27+
+go install github.com/nshekhawat/wfguard/v2/cmd/wfguard@latest
+
+# or download a release binary (Linux, macOS, Windows; amd64/arm64)
+gh release download --repo nshekhawat/wfguard --pattern "wfguard_*_$(uname -s | tr A-Z a-z)_amd64.tar.gz"
+```
+
+Release archives come with `checksums.txt` and GitHub build provenance. To verify an archive:
+
+```sh
+gh attestation verify wfguard_<version>_linux_amd64.tar.gz --repo nshekhawat/wfguard
+```
 
 ## Quick start
 
-```bash
-git clone https://github.com/nshekhawat/wfguard.git
-cd wfguard
-go mod tidy
-make build      # produces bin/wfguard
+```sh
+wfguard scan .                          # scan a local checkout
+wfguard scan octo/repo                  # scan a remote repository over the API
+wfguard scan . --min-severity medium    # show more (the default threshold is high)
+wfguard fix .                           # preview verified fixes as a diff
+wfguard fix . --write                   # apply them
+wfguard rules expression-injection      # rule documentation
 ```
 
-Pick a backend and verify it's reachable.
+Exit codes: `0` means no findings at or above `--fail-on`; `1` means there were findings; `2` means wfguard hit an error.
 
-### Option A — Gemini API (default)
+## In CI
 
-1. Get a key at <https://aistudio.google.com/apikey>.
-2. Drop it into `.env` (auto-loaded by the binary at startup):
+### GitHub Action
 
-   ```bash
-   cp .env.example .env
-   $EDITOR .env     # paste GEMINI_API_KEY=...
-   ```
+```yaml
+name: wfguard
+on:
+  pull_request:
+  push:
+    branches: [main]
 
-3. Smoke-test:
+permissions: {}
 
-   ```bash
-   make smoke
-   # → "OK — model reachable."
-   ```
-
-### Option B — local / self-hosted OpenAI-compatible server
-
-`--backend openai` talks to **any** server that speaks the OpenAI Chat
-Completions API. That covers most of the local-inference ecosystem:
-
-| Server | Typical base URL | API key? |
-|---|---|---|
-| [LM Studio](https://lmstudio.ai/) | `http://localhost:1234/v1` | no |
-| [Unsloth](https://github.com/unslothai/unsloth) server | `http://<host>:8888/v1` | yes (if started with one) |
-| [vLLM](https://github.com/vllm-project/vllm) | `http://localhost:8000/v1` | optional (`--api-key`) |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` | `http://localhost:8080/v1` | optional (`--api-key`) |
-| [Ollama](https://ollama.com/) | `http://localhost:11434/v1` | no |
-| Any hosted OpenAI-compatible gateway | provider URL | yes |
-
-Three things to point wfguard at a server:
-
-1. **Backend** — `--backend openai` (or `WFGUARD_BACKEND=openai`)
-2. **Base URL** — `--openai-base-url <url>` (or `WFGUARD_OPENAI_BASE_URL`). Must include the `/v1` suffix. Default is `http://localhost:1234/v1`.
-3. **API key, only if the server requires one** — `--openai-api-key <key>` (or `OPENAI_API_KEY`). Leave unset for servers that don't authenticate (default LM Studio, Ollama).
-
-The cleanest setup is to put everything in `.env` and let it load automatically:
-
-```bash
-cp .env.example .env
-# edit .env:
-#   WFGUARD_BACKEND=openai
-#   WFGUARD_OPENAI_BASE_URL=http://192.168.1.2:8888/v1
-#   WFGUARD_MODEL=gemma-4-e4b-it
-#   OPENAI_API_KEY=<your-server-key>     # only if the server needs it
+jobs:
+  wfguard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # only needed to upload SARIF
+    steps:
+      - uses: actions/checkout@<sha> # v7
+        with:
+          persist-credentials: false
+      - uses: nshekhawat/wfguard@<sha> # v2.0.0
+        with:
+          sarif: wfguard.sarif
+      - if: ${{ !cancelled() && github.event_name == 'push' }}
+        uses: github/codeql-action/upload-sarif@<sha> # v4
+        with:
+          sarif_file: wfguard.sarif
+          category: wfguard
 ```
 
-Then confirm reachability (lists what your server has loaded), and smoke-test:
+The action downloads the release binary, checks its checksum and build provenance, and runs the scan. Findings are emitted as annotations on the pull request diff. Inputs: `path`, `version`, `min-severity`, `fail-on`, `sarif`, `args` and `token`.
 
-```bash
-curl -s ${WFGUARD_OPENAI_BASE_URL:-http://localhost:1234/v1}/models   # add -H "Authorization: Bearer $OPENAI_API_KEY" if required
+### pre-commit
 
-./bin/wfguard smoke    # uses the .env values; no flags needed
-# → "OK — model reachable."
+```yaml
+repos:
+  - repo: https://github.com/nshekhawat/wfguard
+    rev: v2.0.0
+    hooks:
+      - id: wfguard
 ```
 
-Flags always override `.env`, so a one-off against a different server is just:
+The hook runs offline and is triggered only when workflow or `action.yml` files change.
 
-```bash
-./bin/wfguard smoke \
-  --backend openai \
-  --openai-base-url http://192.168.1.2:8888/v1 \
-  --openai-api-key "$UNSLOTH_KEY" \
-  --model gemma-4-e4b-it
-```
+## What it detects
 
-Use whatever model id your server reports under `GET <base-url>/models`.
+The current release has 27 rules. See [docs/rules.md](docs/rules.md) for the full reference, with examples, remediation, CWE and OpenSSF Scorecard mappings.
 
----
-
-## Run a scan
-
-The deterministic rules pass needs no API access; the LLM agent loop is opt-in via `--llm`.
-
-```bash
-# Deterministic pass only (fast, free, no LLM)
-./bin/wfguard scan /path/to/some/repo
-
-# Full agent loop using hosted Gemma 4 31B (the canonical mode)
-./bin/wfguard scan /path/to/some/repo --llm
-
-# Full agent loop using a local / self-hosted OpenAI-compatible server.
-# If WFGUARD_BACKEND / WFGUARD_OPENAI_BASE_URL / OPENAI_API_KEY are set in
-# .env, this is just: ./bin/wfguard scan /path/to/some/repo --llm
-./bin/wfguard scan /path/to/some/repo \
-  --llm \
-  --backend openai \
-  --openai-base-url http://192.168.1.2:8888/v1 \
-  --openai-api-key "$OPENAI_API_KEY" \
-  --model gemma-4-e4b-it
-
-# Emit SARIF for GitHub's code-scanning UI
-./bin/wfguard scan /path/to/some/repo --report sarif --output report.sarif
-
-# Emit both formats side-by-side
-./bin/wfguard scan /path/to/some/repo --report both -o report
-# → writes report.md and report.sarif
-```
-
-By default the deterministic pass alone catches the common patterns
-(`unpinned-action`, `pwn-request`, `compromised-action`, `broad-permissions`,
-`expression-injection`, etc.). `--llm` adds cross-cutting taint analysis on top.
-
-### `scan` command flags
-
-| Flag | Default | Description |
-|---|---|---|
-| `--report` | `markdown` | Output format: `markdown` \| `sarif` \| `both` |
-| `--output, -o` | stdout (md), `report.sarif` (sarif) | Output file path. With `--report both`, writes `<output>.md` and `<output>.sarif` |
-| `--llm` | `false` | Run the LLM agent loop after the deterministic rules pass (extra audit findings) |
-| `--harden` | `false` | After the scan, ask Gemma 4 to generate per-file fixes for visible findings; writes a unified patch you can `git apply` |
-| `--backend` | `gemini` (or `$WFGUARD_BACKEND`) | LLM backend: `gemini` or `openai` (any OpenAI-compatible server) |
-| `--model` | `gemma-4-31b-it` (or `$WFGUARD_MODEL`) | Model id. For `openai`, whatever your server reports at `GET <base-url>/models` |
-| `--openai-base-url` | `http://localhost:1234/v1` (or `$WFGUARD_OPENAI_BASE_URL`) | OpenAI-compatible base URL, including the `/v1` suffix |
-| `--openai-api-key` | `$OPENAI_API_KEY` | API key for the endpoint. Required by gateways and servers like Unsloth; unset for servers that don't authenticate |
-| `--max-steps` | `15` | Max agent loop iterations per trigger surface |
-| `--min-severity` | `high` | Rendering / exit-code threshold: `critical` \| `high` \| `medium` \| `low`. Findings below this level are computed (and visible to the LLM agent as context) but not surfaced |
-| `--soft-fail` | `false` | Always exit 0. Default exits 1 if any finding lands at or above `--min-severity` |
-| `--trusted-org` | `$WFGUARD_TRUSTED_ORGS` | Comma-separated GitHub orgs to treat as trusted publishers. Augments the built-in well-known list (`actions`, `github`, `docker`, `aws-actions`, `azure`, `google-github-actions`, `hashicorp`, `cloudflare`, `microsoft`). Use this when scanning a repo that consumes its own org's actions by tag — silences `unpinned-action` and `secrets-exposure` for those references. Known-compromised actions still fire. |
-
-### `smoke` command flags
-
-Sends a tiny request to verify the chosen backend is reachable.
-Same `--backend`, `--model`, `--openai-base-url`, `--openai-api-key` flags as `scan`.
-
-### Exit codes
-
-| Code | Meaning |
+| Category | Rules |
 |---|---|
-| `0` | Scan ran. Either no findings, or only `medium` / `low` |
-| `1` | Scan ran and produced at least one `high` or `critical` finding (suppress with `--soft-fail`) |
-| non-zero, no report written | Setup or API error (missing API key, malformed `--report` value, etc.) |
+| Injection | `expression-injection`, `github-env-injection`, `input-injection`, `insecure-commands` |
+| Untrusted code | `untrusted-checkout`, `artifact-poisoning`, `cache-poisoning`, `bot-conditions`, `unsound-condition` |
+| Credentials | `excessive-permissions`, `secrets-inherit`, `overprovisioned-secrets`, `secrets-exposure`, `unprotected-publish`, `long-lived-publish-token`, `artipacked` |
+| Supply chain | `unpinned-action`, `compromised-action`, `known-vulnerable-action`¹, `impostor-commit`¹, `archived-action`¹, `unpinned-image`, `remote-script-execution`, `missing-lockfile` |
+| Runners | `self-hosted-runner` |
+| AI agents | `ai-agent-untrusted-input` |
+| Malicious code | `suspicious-exfiltration` |
 
----
+¹ These are online rules and need GitHub API access.
 
-## What gets detected
+`compromised-action` uses a curated list of real incidents that ships inside the binary (for example tj-actions/changed-files, reviewdog, trivy-action and kics-github-action). You can extend it with your own threat intelligence using `--compromised-db`.
 
-Each finding has a severity (`critical` → `low`), a kind, a location, and a
-concrete fix. wfguard's design bias is **signal over noise** — by default
-(`--min-severity high`), only findings with real exploit paths are rendered.
-The deterministic rules cover:
+## Fixing
 
-- **`pwn-request`** *(critical)* — `pull_request_target` + checkout of PR HEAD
-- **`expression-injection`** *(critical/high)* — `${{ github.event.* }}` flowing into shell, direct or via env vars
-- **`compromised-action`** *(high)* — references to actions on the known-compromised list (e.g. `tj-actions/changed-files`)
-- **`secrets-exposure`** *(high)* — `secrets.*` passed to an unpinned third-party action
-- **`self-hosted-runner-pr`** *(high)* — self-hosted runner reachable from fork PRs
-- **`reusable-workflow-input-injection`** *(medium)* — `${{ inputs.* }}` interpolated into `run:` in a `workflow_call`. Treated as medium because inputs are caller-controlled, not directly attacker-controlled; escalate to high in your own review once you find a caller that forwards `github.event.*` (PR title, issue body, fork ref, etc.) into the input. Cross-workflow call-graph analysis is on the roadmap. Hidden by default.
-- **`unpinned-action`** *(medium)* — mutable tags / branches **for unverified publishers** or actions with a known compromise history. Hidden by default. (The "pin everything" advice is correct in theory but mostly noise on real repos — `actions/checkout@v4` from a verified org isn't worth a finding. Use `--min-severity low` to see them, or `--trusted-org my-org` to extend the trusted-publisher list.)
-- **`broad-permissions`** *(medium/low)* — explicit `permissions: write-all` (medium) or missing `permissions:` block (low; mostly silenced by GitHub's modern read-only default). Hidden by default.
+`wfguard fix` makes minimal edits that keep the existing formatting:
 
-The LLM agent adds (when `--llm` is set):
+| Finding | Fix |
+|---|---|
+| `unpinned-action`, `secrets-exposure` | Pin to the commit SHA and keep the version as a comment: `@<sha> # v4.2.1` (needs API access) |
+| `artipacked` | Add `persist-credentials: false` to `actions/checkout` |
+| `expression-injection`, `input-injection` | Move each `${{ … }}` into `env:` and reference it as `"${VAR}"` in shell, `process.env.VAR` in github-script, or `$env:VAR` in PowerShell |
 
-- Cross-step taint analysis the rules can't express (e.g. `$GITHUB_REF` flowing into `sed`)
-- Action-source review (fetches the action's `action.yml` + entry script and reasons about it)
-- Severity calls that depend on the workflow's overall trigger surface
+After editing, wfguard re-parses and re-scans every changed file. It discards any edit that produces invalid YAML or adds a new finding of medium severity or above. Without `--write` it prints a unified diff.
 
-See [DESIGN.md §11](./DESIGN.md) for the full taxonomy and example payloads.
+## Policy and suppressions
 
----
+`wfguard init` writes a starter `.wfguard.yml`:
 
-## Hardening — auto-generate the fix
-
-`--harden` turns wfguard from "here's what's wrong" into "here's the patch — apply it". For every visible finding, Gemma 4 produces a corrected version of the workflow file; we diff it against the original and emit a `git apply`-compatible unified patch.
-
-```bash
-./bin/wfguard scan /path/to/repo --harden -o report
-# writes:
-#   report.md       (the audit findings)
-#   report.patch    (one unified diff covering every file with a fix)
-
-cd /path/to/repo
-git apply /tmp/report.patch
-git diff               # see exactly what changed
-git commit -m "wfguard: harden workflows"
+```yaml
+min-severity: high
+min-confidence: medium
+fail-on: high
+trusted-orgs: [my-org]          # your own actions count as first-party
+rules:
+  self-hosted-runner:
+    labels: [linux-xl]          # extra labels that mean self-hosted
+  unpinned-action:
+    severity: high
+ignore:
+  - rule: secrets-inherit
+    paths: [".github/workflows/release.yml"]
+    reason: "callee is our reviewed reusable workflow"
+    until: 2027-06-30           # the exception expires on this date
 ```
 
-Per-file failures (LLM declined, output didn't parse as YAML, no diff) are logged and skipped — they don't kill the rest of the patch. The model only operates on visible findings, so combined with `--min-severity high` (default), the LLM is never burning cycles on hygiene noise.
+To suppress one finding inline, add a comment on the line or the line above it. A reason is required:
 
-**Standard mitigations the model is instructed to apply**:
-- `pwn-request` → switch trigger to `pull_request` (drops secrets from scope) or remove the explicit checkout of PR HEAD
-- `expression-injection` (direct or via env) → bind to an `env:` var, reference `"$VAR"` with hard quoting
-- `secrets-exposure` → pin the action to a 40-char SHA
-- `self-hosted-runner-pr` → switch to `ubuntu-latest`, or gate on `head.repo.full_name == github.repository`
-- `reusable-workflow-input-injection` → env-var indirection in the run body
+```yaml
+- run: echo "${{ github.event.issue.title }}"  # wfguard: ignore[expression-injection] output is only logged
+```
 
-**Model-selection note**: smaller Gemma variants (E4B) can occasionally over-edit (e.g. drop unrelated comments while applying the security fix). Gemma 4 31B is more conservative and recommended for production hardening; E4B is fine for a quick local pass. This trade-off is exactly what the project's writeup is about.
+wfguard warns about inline ignores that have no reason or that never match a finding. Suppressed findings still appear in SARIF, marked as suppressions.
 
----
+**Baselines** let you adopt wfguard on an existing codebase without fixing everything on day one:
+
+```sh
+wfguard scan . --write-baseline .wfguard-baseline.json   # accept today's findings
+wfguard scan . --baseline .wfguard-baseline.json         # fail only on new ones
+```
+
+Fingerprints do not include line numbers, so editing a file does not invalidate the baseline.
+
+## Organisation scans and posture
+
+```sh
+export GITHUB_TOKEN=...   # or WFGUARD_GITHUB_TOKEN / GH_TOKEN
+wfguard scan --org my-org --format html,json -o my-org
+wfguard scan --org my-org --posture --repo-filter '^svc-' --concurrency 8
+```
+
+- **Inventory.** Every action, reusable workflow and container image in use, with whether it is pinned, plus the secrets, runner labels and triggers in use across the organisation.
+- **Posture (`--posture`).** Organisation and repository settings that matter for Actions security:
+  - allowed actions
+  - SHA-pinning enforcement
+  - whether the default `GITHUB_TOKEN` is read-only
+  - whether Actions may approve pull requests
+  - approval for fork PRs
+  - default-branch protection
+  - CODEOWNERS
+  - workflow lockfile
+
+  These checks need a token with read access to administration settings. Any setting that cannot be read is reported as `unknown`.
+- **GitHub Enterprise Server.** Use `--github-api-url https://ghe.example.com/api/v3/`.
+
+Remote scans use only the policy passed with `--config`. A scanned repository's own `.wfguard.yml` is not trusted, because it could suppress its own findings.
 
 ## Reports
 
-- **Markdown** — bucketed by severity, one section per finding with evidence + fix. Default format; goes to stdout unless `-o` is set.
-- **SARIF** — SARIF 2.1.0, ready to upload to GitHub's code-scanning UI:
+`--format` takes one or more of the formats below, comma-separated. When you give several, `-o` is the base filename.
 
-   ```yaml
-   # .github/workflows/wfguard.yml
-   - run: ./bin/wfguard scan . --report sarif --output report.sarif --soft-fail
-   - uses: github/codeql-action/upload-sarif@<sha>
-     with:
-       sarif_file: report.sarif
-   ```
+| Format | Use |
+|---|---|
+| `terminal` | Readable colour output (the default on a TTY) |
+| `markdown` | PR comments and job summaries |
+| `json` | Stable `wfguard/report/v1` schema for pipelines and dashboards |
+| `sarif` | GitHub code scanning and other SARIF consumers (with stable `partialFingerprints`) |
+| `html` | A single self-contained file with filters, inventory and posture |
+| `github` | Workflow-command annotations for pull request diffs |
 
----
+## Optional LLM pass
 
-## Environment variables
+```sh
+export WFGUARD_LLM_BACKEND=openai            # any OpenAI-compatible API, or "gemini"
+export WFGUARD_LLM_MODEL=<model id>
+export WFGUARD_LLM_BASE_URL=https://api.openai.com/v1
+export WFGUARD_LLM_API_KEY=...
+wfguard llm-check                            # confirm the backend is reachable
+wfguard scan . --llm                         # add model-reviewed findings (source: llm)
+wfguard fix . --llm                          # model fixes for what the deterministic fixer can't handle
+```
 
-All of these can be set in `.env` (loaded automatically; never committed):
+The LLM is never used unless you pass `--llm`. It receives the deterministic findings so it does not repeat them, and it can only report through a structured tool call. A model-proposed fix is accepted only if it passes the same verification as the deterministic fixer and removes at least one finding. This works with self-hosted models through vLLM, Ollama or LM Studio.
 
-Every flag has an env equivalent so the whole config can live in `.env`.
-Explicit flags always override env vars.
+## Configuration reference
 
-| Var | Used by | Notes |
-|---|---|---|
-| `GITHUB_TOKEN` | Resolver (both backends) | Personal access token, scope `public_repo` (or `repo` for private). Without it, anonymous GitHub API rate limits apply (~60 req/hr) |
-| `WFGUARD_BACKEND` | backend selection | `gemini` (default) or `openai`. Equivalent to `--backend` |
-| `WFGUARD_MODEL` | both | Default model id, equivalent to `--model` |
-| `GEMINI_API_KEY` | Gemini backend | Required when `WFGUARD_BACKEND=gemini` (the default) and you use `--llm`/`--harden` |
-| `WFGUARD_OPENAI_BASE_URL` | OpenAI backend | Base URL incl. `/v1`, e.g. `http://192.168.1.2:8888/v1`. Equivalent to `--openai-base-url`. Default `http://localhost:1234/v1` |
-| `OPENAI_API_KEY` | OpenAI backend | API key for the endpoint. Required by gateways and servers like Unsloth; leave blank for servers that don't authenticate (default LM Studio, Ollama) |
-| `WFGUARD_TRUSTED_ORGS` | rules | Comma-separated GitHub orgs to treat as trusted publishers. Equivalent to `--trusted-org` |
-| `WFGUARD_LOG_LEVEL` | logging | `debug` \| `info` \| `warn` \| `error`. Default `info` |
+| Variable | Purpose |
+|---|---|
+| `WFGUARD_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` | GitHub API token, checked in this order. When a token is set, online checks are on; use `--offline` to turn them off |
+| `WFGUARD_TRUSTED_ORGS` | Comma-separated trusted publisher orgs |
+| `WFGUARD_LOG_LEVEL` | `debug`, `info`, `warn` or `error` |
+| `WFGUARD_LLM_BACKEND`, `_MODEL`, `_BASE_URL`, `_API_KEY` | Optional LLM settings |
 
----
+A `.env` file in the working directory is loaded at startup. See [.env.example](.env.example).
 
 ## Development
 
-```bash
-make build       # go build -o bin/wfguard ./cmd/wfguard
-make test        # go test ./... -race -count=1
-make lint        # go vet ./... && go fmt ./...
-make smoke       # end-to-end model reachability check
-make scan-self   # scan this repo's own workflows
+```sh
+make build test lint    # build, run the race-enabled tests, gofmt and vet
+make docs               # regenerate docs/rules.md from rule metadata
+make scan-self          # scan this repository with the current build
 ```
 
-Coverage runs at ~85% on the logic-heavy packages (rules, ingest, resolver, report, findings, workflow) and ~72% on the LLM glue. See [DESIGN.md](./DESIGN.md) for the architecture.
-
----
+[DESIGN.md](DESIGN.md) describes the architecture and how to add a rule.
 
 ## License
 
-Apache-2.0. (Same as Gemma 4.)
+Apache-2.0. See [LICENSE](LICENSE).

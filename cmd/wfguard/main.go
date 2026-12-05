@@ -19,8 +19,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nshekhawat/wfguard/internal/envfile"
-	"github.com/nshekhawat/wfguard/internal/report"
+	"github.com/nshekhawat/wfguard/v2/internal/envfile"
+	"github.com/nshekhawat/wfguard/v2/internal/report"
 )
 
 // version is overridden at build time: -ldflags "-X main.version=v2.0.0".

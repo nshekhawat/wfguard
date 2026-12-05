@@ -12,15 +12,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nshekhawat/wfguard/internal/config"
-	"github.com/nshekhawat/wfguard/internal/engine"
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/fix"
-	"github.com/nshekhawat/wfguard/internal/harden"
-	"github.com/nshekhawat/wfguard/internal/ingest"
-	"github.com/nshekhawat/wfguard/internal/llm"
-	"github.com/nshekhawat/wfguard/internal/online"
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/config"
+	"github.com/nshekhawat/wfguard/v2/internal/engine"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/fix"
+	"github.com/nshekhawat/wfguard/v2/internal/harden"
+	"github.com/nshekhawat/wfguard/v2/internal/ingest"
+	"github.com/nshekhawat/wfguard/v2/internal/llm"
+	"github.com/nshekhawat/wfguard/v2/internal/online"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 type fixFlags struct {

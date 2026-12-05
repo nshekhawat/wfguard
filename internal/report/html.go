@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/posture"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/posture"
 )
 
 //go:embed report.html.tmpl

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/internal/envfile"
+	"github.com/nshekhawat/wfguard/v2/internal/envfile"
 )
 
 func writeEnv(t *testing.T, body string) string {

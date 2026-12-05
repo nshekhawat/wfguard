@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nshekhawat/wfguard/internal/advisory"
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/resolver"
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/advisory"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/resolver"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // AuditDispatcher backs the agent tools with concrete Go functions.

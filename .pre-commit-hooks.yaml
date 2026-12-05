@@ -1,0 +1,7 @@
+- id: wfguard
+  name: wfguard
+  description: Scan GitHub Actions workflows and actions for security issues
+  entry: wfguard scan . --offline --format terminal
+  language: golang
+  pass_filenames: false
+  files: (^\.github/workflows/.*\.ya?ml$|(^|/)action\.ya?ml$)

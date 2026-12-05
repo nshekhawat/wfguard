@@ -12,9 +12,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nshekhawat/wfguard/internal/advisory"
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/advisory"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // Category groups rules in docs and reports.

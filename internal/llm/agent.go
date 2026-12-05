@@ -32,9 +32,6 @@ type Agent struct {
 
 // NewAgent constructs an Agent with sane defaults.
 func NewAgent(gen Generator, dispatcher Dispatcher, modelID, system string) *Agent {
-	if modelID == "" {
-		modelID = DefaultModel
-	}
 	return &Agent{
 		Generator:   gen,
 		Dispatcher:  dispatcher,

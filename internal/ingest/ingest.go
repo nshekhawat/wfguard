@@ -15,7 +15,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // NotableFiles are recorded in Repo.Files when present; rules use them for

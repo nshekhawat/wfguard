@@ -1,448 +1,140 @@
-# wfguard — GitHub Actions Supply-Chain Auditor
+# wfguard design
 
-> A security tool that audits GitHub Actions workflows for supply-chain attack
-> patterns, using **Gemma 4 31B** (`gemma-4-31b-it`) for cross-file taint
-> analysis and pattern recognition. Built in Go.
+This document covers the architecture of wfguard v2: what it is for, how a scan flows through the code, the threat model behind the rules, and the plan for future work. The user-facing manual is [README.md](README.md). The rule reference, [docs/rules.md](docs/rules.md), is generated from rule metadata.
 
-This is the project's design document. It captures the architecture, the
-deterministic-vs-LLM split, the agent loop, the rule taxonomy, and the
-implementation plan. Read this before making non-trivial changes.
+## 1. Goals
 
----
+1. **Report exploitable risks.** Each finding should answer three questions: who can trigger the workflow, what attacker-controlled data reaches what sink, and what the attacker gains. Severity follows those answers, not the pattern alone.
+2. **Deterministic by default.** Results must be reproducible, fast, and work offline. Workflow source never leaves the machine unless the user passes `--llm`.
+3. **Fixes that are verified.** Every automatic edit is re-parsed and re-scanned before it is offered.
+4. **Usable across an organisation.** wfguard needs policy files, reasoned suppressions, baselines, stable fingerprints, SARIF, organisation-wide scans, and checks of organisation and repository settings.
+5. **Scope is GitHub Actions only.** wfguard covers workflows, composite and Docker actions, and reusable workflows. It does not cover other CI systems.
 
-## 1. Status & Dates
+Non-goals: a hosted service, a runtime agent on runners, or scanning application dependencies. wfguard sits alongside existing SCA tooling rather than replacing it.
 
-- **Stage:** Initial scaffold (Day 0).
-- **Owner:** Narendra (HashiCorp infra/CI-CD-security background; Go is the preferred language).
-- **Submission:** dev.to **Gemma 4 Challenge — Build with Gemma 4** prompt.
-- **Deadline:** **May 24, 2026, 11:59 PM PDT.**
-- **Prize alignment:** Build category, $500 + DEV++ + badge.
+## 2. Threat model
 
-A second submission to the **Write About Gemma 4** prompt is planned, framed
-around model selection trade-offs (E4B vs 26B-A4B vs 31B Dense) using this
-project's empirical results.
-
----
-
-## 2. Quick Reference
-
-```bash
-# One-time setup
-export GEMINI_API_KEY="<your key from aistudio.google.com>"
-export GITHUB_TOKEN="<personal access token, repo:read scope>"
-go mod tidy
-
-# Smoke-test the model end-to-end
-go run ./cmd/wfguard smoke
-
-# Audit a repo
-go run ./cmd/wfguard scan /path/to/cloned/repo
-go run ./cmd/wfguard scan /path/to/cloned/repo \
-  --report sarif --output report.sarif
-
-# Tests
-go test ./...
-make test
-```
-
-The project ships a `Makefile` with `build`, `test`, `lint`, `smoke`, `scan-self`.
-
----
-
-## 3. What This Tool Does
-
-Given a Git repository on disk, wfguard:
-
-1. Walks `.github/workflows/*.yml` and parses them into typed Go structs.
-2. For every `uses:` reference, resolves the ref to a commit SHA via the
-   GitHub API, fetches the action's `action.yml`, and (for JS actions) the
-   `dist/` scripts. Caches everything to disk.
-3. Builds a dependency graph: `workflow → job → step → action → files`.
-4. Runs a **deterministic rules pass** for cheap pattern wins (no LLM).
-5. Hands the graph + the deterministic suspicions to a **Gemma 4 31B agent
-   loop** that does cross-cutting taint analysis and explanation.
-6. Emits **SARIF** (for the GitHub code-scanning UI) and a Markdown summary.
-
----
-
-## 4. Why Gemma 4 31B (model selection narrative)
-
-The challenge weighs *intentional model selection* heavily. This is the
-narrative that the dev.to writeup should emphasize.
-
-| Model | Used? | Reasoning |
+| Attacker | Entry point | Typical goal |
 |---|---|---|
-| `gemma-4-e2b-it` | No | Too small for multi-step taint analysis across files. |
-| `gemma-4-e4b-it` | Comparison run only | Cheap, fast, fine for single-action triage. Used in benchmark to show where 31B's extra capacity actually pays off. |
-| `gemma-4-26b-a4b-it` (MoE) | Comparison run only | ~4B active params; faster than 31B with similar quality on many tasks. |
-| **`gemma-4-31b-it` (Dense)** | **Primary** | Strongest dense Gemma reasoning. **256K context** fits a whole workflow plus all referenced action sources in a single prompt. Native function-calling. Native vision (unused here, available for future screenshot-based features). |
+| Anyone with a GitHub account | Fork PRs, issues, comments, discussions, branch and tag names, commit messages | Secrets, a write `GITHUB_TOKEN`, cache or artifact poisoning, code running on self-hosted runners |
+| Compromised upstream action or maintainer | A moved tag or branch, a malicious release, an impostor commit in a fork network | Stealing secrets from every consumer (as in the tj-actions/changed-files and reviewdog incidents) |
+| Insider or compromised contributor | Direct pushes, `workflow_dispatch` | Publishing a malicious release without review |
+| Prompt injection | Issue or PR text read by an AI coding agent | Making the agent misuse its token or secrets |
 
-**Build it model-agnostic.** `ModelID` is read from a CLI flag / env var, not
-hardcoded. At the end of the build phase we run the same audit suite across
-E4B / 26B-A4B / 31B and put the comparison table in the writeup. This is
-"basically free" if the abstraction stays clean.
+**Trigger classes** drive severity (`internal/rules/helpers.go`):
 
-API endpoint: `https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent`
-Go SDK: `google.golang.org/genai`.
+- *Privileged and untrusted:* `pull_request_target`, `workflow_run`, `issue_comment`, `issues`, `discussion`, `discussion_comment`. These run in the base repository's context, with secrets and a write token, but untrusted people can trigger them. Default severity is **critical**.
+- *Unprivileged:* `pull_request` and related events. Fork runs get a read-only token and no secrets, but same-repository branches and self-hosted runners still matter. Default severity is **high**, or **medium** if the workflow only runs for forks.
+- *Composite actions* inherit their caller's context. Default severity is **high**.
 
----
+**Gates** lower severity by one level. wfguard recognises these gates on the job's or step's `if:`: same-repository checks (`head.repo.full_name == github.repository` and its variants), `author_association`, actor allow-lists, an earlier step that checks permissions, and `environment:` (required reviewers). A label gate is also recognised, but the finding is marked as TOCTOU-prone, because a labelled PR can be updated after review.
 
-## 5. Architecture
+## 3. Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│  CLI (cobra)        wfguard scan ./repo --report sarif          │
-└────────────────────────────┬────────────────────────────────────┘
-                             ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  1. Ingest      (internal/ingest)                               │
-│     Walk .github/workflows, parse YAML to typed structs         │
-└────────────────────────────┬────────────────────────────────────┘
-                             ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  2. Resolver    (internal/resolver)                             │
-│     For each `uses:`, GitHub API → SHA, action.yml, scripts     │
-│     Cache to $XDG_CACHE_HOME/wfguard to keep dev cheap          │
-└────────────────────────────┬────────────────────────────────────┘
-                             ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  3. Graph       (internal/workflow)                             │
-│     workflow → job → step → uses → action → files               │
-└────────────────────────────┬────────────────────────────────────┘
-                             ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  4. Deterministic rules pass   (internal/rules)                 │
-│     Cheap pattern matches; NO LLM. Generates initial findings   │
-│     and a "suspicions" list seeded into the agent's prompt.     │
-└────────────────────────────┬────────────────────────────────────┘
-                             ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  5. Agent loop (Gemma 4 31B)   (internal/llm)                   │
-│     One session per "trigger surface" (workflow × on:-trigger)  │
-│     System prompt + graph context + 7 tools                     │
-│     Plan → call tools → submit_finding(...) → terminate         │
-└────────────────────────────┬────────────────────────────────────┘
-                             ▼
-┌─────────────────────────────────────────────────────────────────┐
-│  6. Report      (internal/report)                               │
-│     SARIF + Markdown                                            │
-└─────────────────────────────────────────────────────────────────┘
+            local dir ─┐                         ┌─ GitHub API (optional)
+  owner/repo, --org ───┤                         │   advisories, refs, tags,
+   (git trees + blobs) │                         │   repos, settings
+                       ▼                         ▼
+ ┌──────────┐  fs.FS  ┌────────┐  Repo   ┌─────────────┐ findings ┌──────────────┐
+ │  online  │ ──────▶ │ ingest │ ──────▶ │ engine +    │ ───────▶ │ config:      │
+ │ (remote) │         │ +parse │         │ 27 rules    │          │ suppress,    │
+ └──────────┘         └────────┘         └─────────────┘          │ baseline     │
+                                                │                  └──────┬───────┘
+                                                ▼                         ▼
+                                        ┌──────────────┐          ┌──────────────┐
+                                        │ fix (verify  │          │ report: term │
+                                        │ by re-scan)  │          │ md json sarif│
+                                        └──────────────┘          │ html github  │
+                     inventory, posture ─────────────────────────▶└──────────────┘
 ```
 
-### The deterministic / LLM split
-
-**Rule:** do not let Gemma 4 do work that Go can do reliably.
-
-YAML parsing, GitHub API calls, ref resolution, and regex pinning checks are
-deterministic — they go in Go. The model's job is **reasoning over a
-normalized, pre-built graph**: cross-step taint analysis, recognizing the
-*class* of a suspicious pattern, generating human-readable explanations,
-prioritizing severity. This split makes the system fast, cheap, debuggable,
-unit-testable, and lets us write proper tests on the Go bits without paying
-API costs every test run.
-
-A "trigger surface" = one entry point into a workflow (e.g. `on:
-pull_request_target`). Auditing per surface keeps each agent session focused
-and bounded. Surfaces can run in parallel goroutines once the loop is stable.
-
----
-
-## 6. Tool Set (what the model sees)
-
-The agent sees seven tools, each with a strict JSON schema. See
-`internal/llm/tools.go` for the exact declarations.
-
-| Tool | Purpose |
+| Package | Responsibility |
 |---|---|
-| `list_workflows()` | Returns workflow file names + their `on:` triggers. |
-| `get_workflow(name)` | Returns parsed jobs/steps as JSON for one workflow. |
-| `get_action_source(uses)` | Returns `action.yml` + scripts for a referenced action. |
-| `resolve_reference(uses)` | Returns `{pinned_to_sha, sha, latest_release, publisher_verified}`. |
-| `lookup_advisories(action)` | GitHub Advisory DB lookup for known CVEs on this action. |
-| `trace_expression_flow(workflow, expr)` | Lists every step where `${{ expr }}` appears as input or in `run:`. |
-| `submit_finding(severity, kind, location, evidence, fix)` | **The only output channel.** |
+| `internal/workflow` | Data model. Parses YAML into `Workflow`/`Job`/`Step` with line and column positions; handles anchors, merge keys, block scalars, and `on:` parsed as the boolean `true`. Also expression extraction and normalisation, and the trigger lists. |
+| `internal/ingest` | Discovers `.github/workflows/*.y?ml` and every `action.y?ml` in an `fs.FS`, and records notable files (lockfile, CODEOWNERS, Dependabot). |
+| `internal/rules` | The rule interface, shared helpers (trust, gates, checkout and publish detection), and the 27 rules. |
+| `internal/engine` | Runs the rule set, applies severity overrides from config, sets the repository and fingerprint, deduplicates, and applies suppressions and baselines. |
+| `internal/config` | `.wfguard.yml` (strict decoding: unknown keys are errors), inline ignores, baselines. |
+| `internal/advisory` | The embedded list of compromised actions, plus version-range matching shared with GHSA data. |
+| `internal/online` | A memoising GitHub REST client with batched advisory lookups, impostor-commit checks, ref resolution, remote fetch and organisation listing. Supports GHES. |
+| `internal/fix` | Line-based editor that preserves formatting, plus the fix strategies and verification. |
+| `internal/inventory`, `internal/posture` | The Actions inventory and the organisation and repository settings checks. |
+| `internal/report` | Terminal, Markdown, JSON (`wfguard/report/v1`), SARIF 2.1.0, HTML, and GitHub annotations. |
+| `internal/llm` | Optional: backend-neutral `Generator` (OpenAI-compatible or Gemini), a tool-using audit agent, and the LLM fixer. |
+| `cmd/wfguard` | Cobra CLI: `scan`, `fix`, `rules`, `init`, `llm-check`, `version`. |
 
-### Critical design rule
+### 3.1 Parsing
 
-`submit_finding` is the **only** way the agent can record output. Anything
-else the model "says" is discarded. This forces structured output without
-needing strict JSON-mode generation, and gives a clean schema for downstream
-SARIF emission.
+wfguard walks the `yaml.v3` node tree directly instead of unmarshalling into structs. This keeps an exact position for every key and value, so findings point at the offending token, `PosIn` can locate a byte offset inside a block scalar, and the fixer can edit single lines. It also preserves trailing comments, which hold version hints (`# v4.2.1`) and inline ignores, and lets the parser accept everything GitHub accepts: `env: ${{ fromJSON(...) }}`, anchors, `<<` merge keys, and a string, list or map under `on:`.
 
-There is **no** `done()` tool. The loop terminates when the model returns a
-turn with no tool calls, or when the step budget (default 15) is hit.
+### 3.2 Taint and the call graph
 
----
+- Untrusted contexts are matched against a normalised expression (lower-case, with `['x']` rewritten to `.x`) using a curated list. Examples: `github.event.pull_request.title`, `github.head_ref`, `github.event.*.body`, `github.event.commits.*.message`, and `github.event.workflow_run.head_branch`.
+- `expression-injection` follows `env:` indirection: an untrusted value bound at the workflow, job or step level and then referenced in `run:` as `$VAR` or `${VAR}`.
+- `input-injection` builds a call graph of `uses:` edges, from jobs to reusable workflows and from steps to local composite actions (`./` or `$/`). An input is tainted if any caller passes an untrusted expression to it, directly or through its own inputs (memoised, depth ≤ 6). The finding is reported at the sink, with the caller chain as evidence.
 
-## 7. Agent Loop Pattern
+### 3.3 Findings and fingerprints
 
-Plan-and-execute, per trigger surface:
+The fingerprint is `sha256(rule | repo | file | job | step | normalised evidence | discriminator)`. It deliberately excludes line numbers, so baselines and SARIF `partialFingerprints` (`wfguardFingerprint/v1`) still match after unrelated edits. The `Discriminator` separates several findings of the same rule on one line, such as two injected expressions. The accumulator keeps the most severe finding for each fingerprint.
 
-```
-SYSTEM: <prompts/system.md>
+Each finding has a **confidence** level as well as a severity. Defaults are `--min-severity high` and `--min-confidence medium`, so first-run output stays short and actionable. Wider audits lower these thresholds.
 
-USER:   <pre-built graph summary for this trigger surface>
-        <list of pre-flagged suspicions from the deterministic pass>
+### 3.4 Online checks
 
-LOOP (max 15 iterations):
-   resp = client.GenerateContent(history, tools=AllTools, model=ModelID)
-   if no FunctionCall parts in resp -> break
-   for each function_call in resp:
-       result = dispatcher.Dispatch(name, args)   // pure Go
-       history += {function_call, function_response}
-   continue
-```
+Online mode is on when a token is available or the target is remote, and `--offline` turns it off. All calls are memoised per run.
 
-The deterministic pass already finds half the bugs. The agent's job is the
-cross-cutting stuff: *"step 4 reads `pull_request.title`, sets it as env var
-`MSG`, step 6 runs `git tag $MSG` — that's an injection sink, here's the
-path."* That's the multi-hop reasoning a regex can't do.
+- **Advisories:** `GET /advisories?ecosystem=actions&affects=a/b,c/d&type=reviewed|malware`. wfguard collects every referenced action first and queries in batches of 50, which cut a four-repository org scan from 85 s to 60 s.
+- **Impostor commits:** a pinned SHA is accepted if a tag points at it. Otherwise wfguard compares it with the default branch and the 10 newest tags; `behind` or `identical` means it is reachable. If nothing matches, the commit only exists in the fork network.
+- **Archived or moved:** `GET /repos/{owner}/{repo}`. A 404 or a rename is treated as a repojacking risk.
+- **Remote and organisation scans:** a recursive git tree plus blob fetches into an in-memory `fstest.MapFS`, with a bounded worker pool.
 
-Implementation: `internal/llm/agent.go` (already scaffolded).
+### 3.5 Fixer
 
----
+Fixes are line edits (set, insert before, insert after, drop range) applied to the original bytes, so comments and formatting outside the edit stay untouched. After all edits to a file:
 
-## 8. Project Layout
+1. The result must parse.
+2. The repository is re-scanned with the edited file. Any new finding of **medium** severity or above causes the edit for that file to be rejected.
 
-```
-wfguard/
-├── DESIGN.md                       ← this file
-├── README.md
-├── Makefile
-├── go.mod
-├── .env.example
-├── .gitignore
-├── cmd/wfguard/main.go             ← cobra CLI: scan, smoke, version
-├── internal/
-│   ├── llm/
-│   │   ├── client.go               ← genai client wrapper
-│   │   ├── agent.go                ← the loop (full impl)
-│   │   ├── tools.go                ← tool declarations
-│   │   ├── dispatcher.go           ← Dispatcher interface + registry
-│   │   └── prompts.go              ← embeds prompts/system.md
-│   ├── workflow/
-│   │   └── types.go                ← Workflow/Job/Step structs
-│   ├── findings/
-│   │   └── types.go                ← Finding type, severity, dedup
-│   ├── ingest/
-│   │   └── ingest.go               ← repo walk + YAML parse  (TODO)
-│   ├── resolver/
-│   │   └── resolver.go             ← go-github + cache       (TODO)
-│   ├── rules/
-│   │   └── rules.go                ← deterministic checks    (partial)
-│   └── report/
-│       └── sarif.go                ← SARIF writer            (TODO)
-├── prompts/
-│   └── system.md                   ← the agent's system prompt
-└── testdata/
-    └── vulnerable/
-        └── pwn_request.yml         ← synthetic vulnerable example
-```
+The LLM fixer, when used, must pass the same checks and also remove at least one finding.
 
----
+### 3.6 Suppression order
 
-## 9. Setup
+The order is: config `rules.<id>.disabled`, then the engine's severity remap, then config `ignore` entries (which need a reason, can carry an `until` expiry, and match by path glob), then inline `# wfguard: ignore[...] reason`, then the baseline. Suppressed findings stay in JSON and SARIF, marked as suppressed. Warnings are raised for ignores without a reason, expired ignores, unused inline ignores, and stale baseline entries.
 
-```bash
-go mod tidy
+## 4. Data sources
 
-# Required env
-export GEMINI_API_KEY="<from https://aistudio.google.com/apikey>"
-export GITHUB_TOKEN="<PAT, scopes: public_repo (or repo for private)>"
-
-# Optional
-export WFGUARD_MODEL="gemma-4-31b-it"   # default
-export WFGUARD_LOG_LEVEL="debug"
-```
-
-Use `.env.example` as a template for `.env` (loaded automatically when
-present; do not commit `.env`).
-
----
-
-## 10. Code Conventions
-
-### DO
-
-- Use `log/slog` for logging. Pass a `*slog.Logger` through context or as a
-  struct field.
-- Pass `context.Context` as the first argument to any function that does I/O
-  or could block.
-- Return concrete types from package APIs; accept interfaces.
-- Cache GitHub API responses on disk (`os.UserCacheDir()` →
-  `wfguard/<sha>.json`).
-- Handle GitHub rate limits with exponential backoff and respect the
-  `X-RateLimit-Reset` header.
-- Use cobra subcommands: `scan`, `smoke`, `version`.
-- Write table-driven tests for `internal/rules`.
-- Embed prompt files with `//go:embed` so the binary is self-contained.
-
-### DON'T
-
-- Don't ask Gemma 4 to parse YAML or perform HTTP calls. The model reasons;
-  Go fetches.
-- Don't make the model the source of truth for any deterministic fact (a SHA
-  is a SHA — verify it in Go, not by asking the model).
-- Don't hardcode `gemma-4-31b-it`. Read from `WFGUARD_MODEL` or `--model`
-  flag, default `gemma-4-31b-it`.
-- Don't `panic` for control flow. Return errors. `panic` is only for
-  programmer errors that indicate the binary is broken.
-- Don't commit `GEMINI_API_KEY` or `GITHUB_TOKEN`. `.env` is gitignored.
-- Don't add tools to the agent's tool set without considering whether a
-  deterministic Go function would be safer.
-
-### Style
-
-- `gofmt` / `goimports`. Run via `make lint`.
-- Errors: wrap with `fmt.Errorf("doing X: %w", err)`. Don't lose the cause.
-- Prefer small functions. If a function exceeds ~80 lines, consider
-  extracting.
-
----
-
-## 11. Vulnerability Patterns the Auditor Detects
-
-The "supply-chain attack class" — the auditor's scope. Each pattern should
-have at least one synthetic example in `testdata/vulnerable/` and one
-table-driven test in `internal/rules/`.
-
-1. **Unpinned action references.** Mutable tags (`@main`, `@v1`, `@latest`)
-   instead of commit SHAs. The rule is **deliberately narrowed**: it only
-   fires for unverified publishers (i.e. NOT on `resolver.IsWellKnownOrg`'s
-   allowlist), or for actions on the known-bad list. Pinning everything is
-   the "correct" advice but in practice the noise drowns the signal — most
-   `@v4` references are on `actions/*`, which has never been compromised.
-   wfguard's stance: only flag where pinning actually buys protection.
-2. **Compromised actions.** Cross-reference `internal/rules/known_bad.go`.
-   Initial seed: the March-2025 `tj-actions/changed-files` compromise and
-   the March-2026 `aquasecurity/trivy-action` window. Refresh from GitHub
-   Advisory DB.
-3. **"Pwn request" pattern.** `pull_request_target` trigger combined with
-   `actions/checkout` of the PR HEAD ref
-   (`github.event.pull_request.head.sha` or `head.ref`).
-4. **Expression injection sinks.** `${{ github.event.* }}` values (notably
-   `pull_request.title`, `issue.body`, `head_ref`, `comment.body`,
-   `commits.*.message`) flowing into a `run:` script body — even via env
-   vars, since `env: FOO: ${{ ... }}` then `run: echo "$FOO"` is still
-   exploitable through `$()` injection.
-5. **Secrets exposure.** `secrets.*` passed as inputs to actions whose
-   source we can't verify (unpinned, no advisories check, JS action with
-   network access).
-6. **Self-hosted runners on public repos.** Container/host escape risk if
-   forks can run.
-7. **Reusable workflow without input validation.** `workflow_call` consuming
-   caller-controlled inputs that flow into shell.
-8. **Overly broad permissions.** `permissions: write-all` or no
-   `permissions:` block at all on a workflow handling untrusted input.
-9. **Outdated actions with known CVEs.** Action version older than the
-   patched advisory.
-10. **Suspicious patterns inside JS actions.** `dist/` files that fetch
-    arbitrary URLs, exfiltrate env vars, or use `post:` steps to read
-    secrets.
-
----
-
-## 12. Reference Incidents (for testdata + writeup)
-
-- **`tj-actions/changed-files` (March 2025):** widely-used action
-  compromised; all tagged versions had a malicious commit force-pushed onto
-  them. **Detection signal in wfguard:** SHA-pinning check + a deterministic
-  rule that flags any unpinned reference to known-targeted actions.
-- **`aquasecurity/trivy-action` (March 2026):** the supply-chain attack we
-  discussed. Reference for the "compromised popular CI tool" pattern.
-- **Build at least one synthetic example** in `testdata/vulnerable/` for
-  each pattern in §11. Each must have a corresponding "expected findings"
-  golden file used by integration tests.
-
----
-
-## 13. 14-Day Implementation Plan
-
-| Day | Goal | Files |
+| Source | Used by | Notes |
 |---|---|---|
-| 1–2 | CLI scaffold, YAML→struct ingest. `wfguard scan ./repo` lists workflows + referenced actions. | `cmd/wfguard/main.go`, `internal/ingest/`, `internal/workflow/types.go` |
-| 3–4 | Resolver: go-github client, ref→SHA, action source fetch. Disk cache. | `internal/resolver/` |
-| 5 | Deterministic rules pass: unpinned refs, pull_request_target+checkout, known-bad list. **At end of day 5, the tool is already useful as a regex-based linter.** | `internal/rules/` |
-| 6–7 | Wire up Gemma 4 31B. Smoke test → first tool (`get_action_source`) → `submit_finding` end-to-end on one synthetic workflow. | `internal/llm/` |
-| 8–9 | Implement the rest of the tool set; agent loop with step budget; iterate the system prompt against `testdata/vulnerable/*`. | `internal/llm/`, `prompts/system.md` |
-| 10–11 | SARIF writer + Markdown report. Test on real public repos with known CVEs. Reproduce tj-actions and Trivy patterns in `testdata/`. | `internal/report/` |
-| 12 | Demo recording + cover image + README polish. | — |
-| 13–14 | dev.to writeup focusing on the model-selection narrative. Run the comparison across E4B / 26B-A4B / 31B. Submit. | — |
+| `internal/advisory/compromised.json` (embedded) | `compromised-action` | Curated from public incident write-ups (2025–2026). Each entry names affected versions or commits and the first clean version. The list should be re-checked against the primary advisories before every release. |
+| GitHub global advisories | `known-vulnerable-action` | `reviewed` and `malware` types; withdrawn advisories are ignored. |
+| GitHub REST repos, tags, compare | `impostor-commit`, `archived-action`, the fixer | |
+| Organisation and repository Actions settings | `--posture` | `actions/permissions`, `actions/permissions/workflow`, rulesets and branch protection. `sha_pinning_required` and `actions/permissions/fork-pr-contributor-approval` are newer fields; when they are missing the check reports `unknown`. |
+| Workflow lockfile (`.github/workflows/actions.lock`) | `unpinned-action`, `missing-lockfile`, posture | GA since 2026-10-28 and generated by `gh actions-lock`. It covers step actions but not reusable workflow calls, so wfguard lowers severity only for step actions. |
 
-**Day 5 is the safety milestone.** If the agent loop falls behind for any
-reason, the deterministic rules pass alone is shippable as a useful tool
-plus a smaller writeup.
+## 5. Adding a rule
 
----
+1. Add a type in the right `internal/rules/*.go` file that implements `Meta()` and `Check(*Context) []findings.Finding`. Fill in all metadata: summary, description, remediation, references and CWE. A test enforces this.
+2. Register it in `rules.All()`.
+3. Add positive, negative and gated cases to `rules_test.go`. If the rule has a mechanical fix, add a fixture under `testdata/` and a strategy in `internal/fix`.
+4. Run `make docs` so `docs/rules.md` is regenerated. CI fails if it is stale.
 
-## 14. TODOs / Where to Pick Up
+Rules must be pure functions of the `Repo`, the options and the `Online` interface; they must not do I/O themselves. Online rules declare `Online: true` and are skipped when offline.
 
-The immediate next tasks when picking up the project are:
+## 6. Release and supply chain of wfguard itself
 
-1. **`internal/ingest`** is currently a stub. Implement `ScanRepo(path
-   string) ([]*workflow.Workflow, error)` that walks `.github/workflows/`,
-   parses each YAML file, returns typed `Workflow` values. Use
-   `gopkg.in/yaml.v3`.
-2. **`internal/workflow/types.go`** — verify the structs cover all fields
-   we need (currently has the basics; may need `defaults`, `concurrency`,
-   `environment`).
-3. **`internal/resolver`** — implement `ResolveAction(ctx,
-   uses string) (*Action, error)` using `github.com/google/go-github/v66`.
-   Cache responses on disk.
-4. **`internal/rules`** — `Run(graph) []findings.Finding`. Start with three
-   rules: `UnpinnedRule`, `PullRequestTargetCheckoutRule`,
-   `KnownBadActionRule`.
-5. **`internal/llm/dispatcher.go`** — implement the concrete
-   `auditDispatcher` that backs each tool with the matching Go function.
+- All workflows in this repository pin actions by SHA, use `permissions: {}` at the top level, and disable credential persistence. CI scans the repository with the build under test.
+- Releases are built by GoReleaser from `v*` tags in a `release` environment, without restoring any cache. Build provenance is attested with `actions/attest-build-provenance` over `checksums.txt`.
+- The composite action (`action.yml`) checks both the checksum and the provenance attestation before running the binary.
+- The module path is `github.com/nshekhawat/wfguard/v2`.
 
-Smoke test should already work (`go run ./cmd/wfguard smoke`) once
-`GEMINI_API_KEY` is set.
+## 7. Roadmap
 
----
-
-## 15. References
-
-- Gemma 4 model card: <https://ai.google.dev/gemma/docs/core>
-- Gemma on Gemini API: <https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api>
-- Go genai SDK: <https://pkg.go.dev/google.golang.org/genai>
-- Challenge announcement: <https://dev.to/devteam/join-the-gemma-4-challenge-3000-prize-pool-for-ten-winners-23in>
-- SARIF spec: <https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html>
-- GitHub Advisory DB: <https://github.com/advisories>
-
-### arxiv background (for the writeup)
-
-- 2506.02153 — "Small Language Models are the Future of Agentic AI"
-- 2510.03847 — "SLMs for Agentic Systems: A Survey"
-- 2412.12039 — "Can LLM Prompting Serve as a Proxy for Static Analysis"
-- 2602.05868 — "Persistent Human Feedback, LLMs, and Static Analyzers"
-
----
-
-## 16. Implementation Notes
-
-- Development target: Darwin/arm64; CI target: Darwin/arm64 + Linux/amd64.
-  No Windows-specific assumptions are baked in.
-- All file I/O stays inside the project root by convention; the cache lives
-  under `os.UserCacheDir()/wfguard`.
-- For testing scans, prefer a small synthetic vulnerable workflow under
-  `testdata/vulnerable/` over pulling arbitrary public repos.
-- When iterating on the system prompt (`internal/llm/system.md`), also add
-  or update a corresponding `testdata/` example that demonstrates the
-  prompt change is needed.
-- Don't add new tools to the agent without first considering whether the
-  work could be done deterministically in Go. Tools are expensive (latency,
-  token cost, potential model mistakes); deterministic checks are cheap.
-- Don't mark TODOs as done without a passing test.
-- **Signal over noise.** Default `--min-severity high` means a baseline
-  scan only renders findings with real exploit paths. Hygiene rules
-  (`unpinned-action`, missing `permissions:` block) compute findings that
-  the LLM agent can use as context, but they don't surface to the user
-  unless explicitly opted into via `--min-severity low`. This is what
-  separates wfguard from "every CI scanner that yells about everything".
-- **Hardening is opt-in via `--harden`.** When set, the LLM is asked to
-  produce a corrected version of each workflow file with visible findings.
-  We diff it against the original and emit a unified patch (`report.patch`).
-  The fixer is a separate prompt from the audit agent — strict "output
-  only YAML" instructions, temperature 0, validated by re-parsing as YAML
-  before inclusion. Per-file failures are logged and skipped; the
-  composed patch contains only successful, diff-producing fixes.
+| Area | Next steps |
+|---|---|
+| Analysis | Taint through `$GITHUB_OUTPUT`/step outputs and `needs.*.outputs`. Script files in the repo invoked from `run:`, such as `bash scripts/x.sh "$TITLE"`. Matrix values from untrusted input. Docker action `args`/`entrypoint`. |
+| Rules | OIDC `sub` claim checks for cloud trust policies, where the trust policy is available. A `workflow_dispatch` input injection severity model. Detect `cache-mode` misuse. Dependabot or lockfile drift. |
+| Fixes | Generate `permissions:` blocks from observed API usage. Split `pull_request_target` workflows into a build job plus a `workflow_run` job. Run `gh actions-lock` integration. |
+| Org scale | Incremental org scans keyed by tree SHA. Report diffs between runs. Policy packs per repository tier. |
+| Intel | Signed, auto-updating compromised-action feed (opt-in), with `--compromised-db` as the offline override. |
+| LLM | Self-hosted model evaluation suite with precision and recall on a labelled corpus, and model triage of low-confidence findings. |

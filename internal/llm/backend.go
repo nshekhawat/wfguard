@@ -6,7 +6,7 @@ import "context"
 type Backend string
 
 const (
-	BackendGemini Backend = "gemini" // Google Gemini API (gemma-4-* models)
+	BackendGemini Backend = "gemini" // Google Gemini API
 	BackendOpenAI Backend = "openai" // OpenAI Chat Completions API or any compatible
 	// surface (LM Studio, vLLM, llama.cpp's openai server, etc.)
 )
@@ -72,7 +72,7 @@ type GenerateRequest struct {
 	History     []Turn
 	Tools       []ToolDecl
 	Temperature float32
-	Model       string // backend-specific id, e.g. "gemma-4-31b-it" or whatever LM Studio exposes
+	Model       string // backend-specific id, e.g. "gemini-2.5-pro" or whatever an OpenAI-compatible server exposes
 }
 
 // GenerateResponse is the model's reply for one round. Empty ToolCalls means

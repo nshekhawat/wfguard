@@ -15,17 +15,17 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nshekhawat/wfguard/internal/advisory"
-	"github.com/nshekhawat/wfguard/internal/config"
-	"github.com/nshekhawat/wfguard/internal/engine"
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/ingest"
-	"github.com/nshekhawat/wfguard/internal/inventory"
-	"github.com/nshekhawat/wfguard/internal/online"
-	"github.com/nshekhawat/wfguard/internal/posture"
-	"github.com/nshekhawat/wfguard/internal/report"
-	"github.com/nshekhawat/wfguard/internal/rules"
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/advisory"
+	"github.com/nshekhawat/wfguard/v2/internal/config"
+	"github.com/nshekhawat/wfguard/v2/internal/engine"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/ingest"
+	"github.com/nshekhawat/wfguard/v2/internal/inventory"
+	"github.com/nshekhawat/wfguard/v2/internal/online"
+	"github.com/nshekhawat/wfguard/v2/internal/posture"
+	"github.com/nshekhawat/wfguard/v2/internal/report"
+	"github.com/nshekhawat/wfguard/v2/internal/rules"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // scanFlags groups everything `scan` binds.
@@ -78,7 +78,7 @@ func newScanCmd() *cobra.Command {
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVarP(&f.format, "format", "f", "", "output format(s), comma-separated: terminal|markdown|json|sarif|html (default terminal on a TTY, else markdown)")
+	fl.StringVarP(&f.format, "format", "f", "", "output format(s), comma-separated: terminal|markdown|json|sarif|html|github (default terminal on a TTY, else markdown; terminal and github always print to stdout)")
 	fl.StringVarP(&f.output, "output", "o", "", "output file; with several formats, a base name that gets each format's extension")
 	fl.StringVarP(&f.configPath, "config", "c", "", "policy file (default: .wfguard.yml in the scanned repo, if present)")
 	fl.StringVar(&f.minSeverity, "min-severity", "", "report findings at or above: critical|high|medium|low|info (default high)")
@@ -486,7 +486,9 @@ func parseFormats(spec, output string, stdout io.Writer) ([]string, error) {
 
 func writeOutputs(formats []string, output string, stdout io.Writer, res *report.Result) error {
 	for _, format := range formats {
-		if output == "" {
+		// With several formats, the human-facing ones (terminal, GitHub
+		// annotations) still go to stdout; the rest are written to files.
+		if output == "" || len(formats) > 1 && (format == "terminal" || format == "github") {
 			if err := report.Write(stdout, format, res, isTTY(stdout)); err != nil {
 				return err
 			}

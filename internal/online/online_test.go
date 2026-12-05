@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/internal/ingest"
+	"github.com/nshekhawat/wfguard/v2/internal/ingest"
 )
 
 const goodSHA = "1111111111111111111111111111111111111111"

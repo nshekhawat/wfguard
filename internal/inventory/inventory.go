@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // ActionUse aggregates references to one action at one ref.

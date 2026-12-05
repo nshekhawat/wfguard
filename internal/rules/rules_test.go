@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/internal/advisory"
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/rules"
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/advisory"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/rules"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // repo builds a Repo from path -> YAML. Paths ending in action.yml are

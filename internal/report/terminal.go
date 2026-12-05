@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/nshekhawat/wfguard/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
 )
 
 // TerminalOptions configures the human-friendly terminal renderer.
@@ -94,7 +94,7 @@ func WriteTerminal(w io.Writer, r *Result, opts TerminalOptions) error {
 		fmt.Fprintf(w, "  %s\n", p.red(fmt.Sprintf("failing: findings at or above --fail-on %s (exit 1)", r.FailOn)))
 	}
 	if len(fs) > 0 || len(r.Warnings) > 0 || r.Failed {
-		fmt.Fprintln(w, p.dim("  Rule docs: wfguard rules <id> · machine output: --format json|sarif|markdown|html"))
+		fmt.Fprintln(w, p.dim("  Rule docs: wfguard rules <id> · machine output: --format json|sarif|markdown|html|github"))
 		fmt.Fprintln(w, p.dim(rule))
 	}
 	return nil

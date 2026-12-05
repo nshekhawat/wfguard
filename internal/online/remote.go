@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing/fstest"
 
-	"github.com/nshekhawat/wfguard/internal/ingest"
+	"github.com/nshekhawat/wfguard/v2/internal/ingest"
 )
 
 // RemoteRepo is a repository fetched over the API.

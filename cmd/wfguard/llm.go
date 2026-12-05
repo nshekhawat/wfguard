@@ -10,12 +10,12 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/nshekhawat/wfguard/internal/advisory"
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/llm"
-	"github.com/nshekhawat/wfguard/internal/online"
-	"github.com/nshekhawat/wfguard/internal/resolver"
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/advisory"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/llm"
+	"github.com/nshekhawat/wfguard/v2/internal/online"
+	"github.com/nshekhawat/wfguard/v2/internal/resolver"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // llmFlags configure the optional LLM features. The LLM never runs unless

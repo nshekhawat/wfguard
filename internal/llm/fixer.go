@@ -7,7 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/nshekhawat/wfguard/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
 )
 
 // fixerSystemPrompt is the system instruction sent to the LLM when asking
@@ -28,26 +28,27 @@ OUTPUT RULES (non-negotiable):
 - If you cannot confidently fix a finding, leave that part of the file
   alone — partial fixes are fine.
 
-STANDARD MITIGATIONS:
-- pwn-request: switch the trigger from "pull_request_target" to
-  "pull_request" (drops secrets from scope), OR remove the explicit
-  checkout of the PR HEAD ref. If both untrusted code and secrets are
-  genuinely needed, gate the workflow behind a manual approval via
-  "environment:" with required reviewers.
-- expression-injection (direct, ${{ ... }} inside a run body): bind the
-  value to an env: var on the step, then reference "$VAR" with hard
-  quoting in the run body.
-- expression-injection (env-indirect): if the value comes from a tainted
-  source like ${{ github.event.* }}, validate it before use (e.g. shell
-  glob check against an allowlist) and always quote with double quotes.
-- secrets-exposure: pin the action's "uses:" to a 40-char commit SHA
-  instead of a tag. Add a comment with the original tag for human
-  reference.
-- self-hosted-runner-pr: switch "runs-on:" to "ubuntu-latest", OR add
-  "if: github.event.pull_request.head.repo.full_name == github.repository"
-  to the job so forks don't run on the self-hosted runner.
-- reusable-workflow-input-injection: bind the input to an env: var on
-  the step and reference it as "$VAR" in the run body.
+STANDARD MITIGATIONS (by rule id):
+- expression-injection / input-injection: move each ${{ ... }} out of the
+  run body into the step's env: block, then reference it as "$VAR"
+  (bash), process.env.VAR (github-script) or $env:VAR (pwsh).
+- untrusted-checkout: do not check out the PR head in a privileged
+  trigger. Prefer "pull_request" (no secrets), or split the workflow into
+  an unprivileged build and a privileged "workflow_run" step that only
+  consumes validated artifacts.
+- excessive-permissions: add a top-level "permissions: {}" or
+  "contents: read" block and grant write scopes per job only where needed.
+- artipacked: add "persist-credentials: false" under the checkout step's
+  "with:".
+- unpinned-action: pin to a full 40-character commit SHA, keeping the
+  original tag as a trailing comment ("@<sha> # v4.2.1"). Never invent a
+  SHA; if none is given, leave the reference unchanged.
+- secrets-inherit / overprovisioned-secrets: pass only the named secrets
+  the callee needs.
+- self-hosted-runner: use a GitHub-hosted runner for jobs triggered by
+  forks, or restrict the job to same-repository events.
+- unprotected-publish: add an "environment:" with required reviewers to
+  the publish job.
 `
 
 // FixRequest packages everything the file-level fixer needs.
@@ -76,9 +77,6 @@ type Fixer struct {
 
 // NewFixer constructs a Fixer with sane defaults.
 func NewFixer(gen Generator, modelID string) *Fixer {
-	if modelID == "" {
-		modelID = DefaultModel
-	}
 	return &Fixer{Generator: gen, ModelID: modelID, Temperature: 0.0}
 }
 

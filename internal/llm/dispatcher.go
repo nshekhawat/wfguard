@@ -26,7 +26,7 @@ func IsModelToolError(err error) bool {
 		errors.Is(err, ErrUnknownTool)
 }
 
-// Dispatcher is the bridge between tool-call names emitted by Gemma 4 and
+// Dispatcher is the bridge between tool-call names emitted by the model and
 // the Go functions that actually do the work. The Agent calls Dispatch
 // for each tool the model invokes; the dispatcher returns a result that is
 // JSON-marshalled and fed back into the model's context.

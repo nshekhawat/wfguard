@@ -4,7 +4,7 @@
 # other rules fire — this is a focused regression for BroadPermissionsRule.
 #
 # Expected wfguard findings:
-#   - severity: medium, kind: broad-permissions
+#   - severity: medium, kind: excessive-permissions
 
 name: Deploy
 on: workflow_dispatch

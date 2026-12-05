@@ -5,9 +5,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/nshekhawat/wfguard/internal/advisory"
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/workflow"
+	"github.com/nshekhawat/wfguard/v2/internal/advisory"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // actionRef is one remote `uses:` (step or reusable-workflow job).
@@ -473,9 +473,10 @@ func (MissingLockfile) Meta() Meta {
 		Description: "Workflow lockfiles record the resolved commit (and owner/repo IDs) of every action, including transitive ones inside " +
 			"composite actions, and can be enforced by the \"Require lockfile\" policy. They protect against tag poisoning without hand-pinning " +
 			"every reference. Lockfiles do not cover reusable workflows, local actions or container images.",
-		Remediation: "Run `gh actions-lock` to generate the lockfile, commit it, and enable the \"Require lockfile\" policy.",
-		References:  []string{"https://github.blog/changelog/2026-10-28-github-actions-workflow-lockfiles-are-generally-available/"},
-		CWE:         []string{"CWE-829"},
+		Remediation: "Install the GitHub CLI extension (`gh extension install github/gh-actions-lock`), run `gh actions-lock` to generate the lockfile, " +
+			"commit it, and gate CI on `gh actions-lock --verify`. Lockfiles cover step actions, not reusable workflow calls.",
+		References: []string{"https://github.blog/changelog/2026-10-28-github-actions-workflow-lockfiles-are-generally-available/"},
+		CWE:        []string{"CWE-829"},
 	}
 }
 
@@ -490,6 +491,6 @@ func (r MissingLockfile) Check(c *Context) []findings.Finding {
 	m := r.Meta()
 	f := c.New(m, c.Repo.Workflows[0], nil, nil, workflow.Pos{Line: 1, Col: 1})
 	f.Message = fmt.Sprintf("%d remote action reference(s) are resolved without a workflow lockfile.", len(refs))
-	f.Fix = "Generate `.github/workflows/actions.lock` with `gh actions-lock` and require it via policy."
+	f.Fix = "Generate `.github/workflows/actions.lock` with `gh actions-lock` (extension github/gh-actions-lock) and verify it in CI with `gh actions-lock --verify`."
 	return []findings.Finding{f}
 }

@@ -19,8 +19,8 @@ import (
 
 	"github.com/google/go-github/v66/github"
 
-	"github.com/nshekhawat/wfguard/internal/advisory"
-	"github.com/nshekhawat/wfguard/internal/rules"
+	"github.com/nshekhawat/wfguard/v2/internal/advisory"
+	"github.com/nshekhawat/wfguard/v2/internal/rules"
 )
 
 // Client wraps a go-github client with memoization.

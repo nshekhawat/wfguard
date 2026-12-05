@@ -1,24 +1,29 @@
-.PHONY: build test lint smoke scan-self clean
+.PHONY: build test lint docs scan-self check clean
 
 GO ?= go
 BIN := bin/wfguard
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 build:
-	$(GO) build -o $(BIN) ./cmd/wfguard
+	$(GO) build -trimpath -ldflags "-X main.version=$(VERSION)" -o $(BIN) ./cmd/wfguard
 
 test:
 	$(GO) test ./... -race -count=1
 
 lint:
+	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
 	$(GO) vet ./...
-	$(GO) fmt ./...
 
-smoke: build
-	./$(BIN) smoke
+# Regenerate the rule reference from rule metadata.
+docs:
+	$(GO) run ./cmd/wfguard rules --format markdown > docs/rules.md
 
-# Audit this repo's own workflows once it has any.
+# Scan this repository's own workflows and action.
 scan-self: build
-	./$(BIN) scan .
+	./$(BIN) scan . --min-severity low
+
+check: lint test docs
+	git diff --exit-code docs/rules.md
 
 clean:
-	rm -rf bin/
+	rm -rf bin/ dist/

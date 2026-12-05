@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/internal/llm"
+	"github.com/nshekhawat/wfguard/v2/internal/llm"
 )
 
 func TestRegistry_DispatchRoutesToHandler(t *testing.T) {

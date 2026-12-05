@@ -5,7 +5,7 @@
 # state, or escape the runner sandbox onto the host network.
 #
 # Expected wfguard findings:
-#   - severity: high, kind: self-hosted-runner-pr
+#   - severity: high, kind: self-hosted-runner
 
 name: PR build
 on: pull_request

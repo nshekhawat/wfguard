@@ -14,11 +14,11 @@ import (
 
 // Default retry policy for Gemini requests.
 //
-// MaxRetries is small on purpose: a 429 from Gemma includes a precise
+// MaxRetries is small on purpose: a 429 from the Gemini API includes a precise
 // retryDelay; if the model keeps tripping it after three waits, something is
 // genuinely wrong and we should surface the error rather than busy-loop.
 //
-// MaxRetryDelay caps any one wait. Gemma free tier delays are typically
+// MaxRetryDelay caps any one wait. Free-tier delays are typically
 // 30-60s; anything beyond a couple of minutes likely means the daily quota
 // is exhausted, which the agent can't fix by waiting.
 const (
@@ -26,8 +26,7 @@ const (
 	DefaultMaxRetryDelay = 90 * time.Second
 )
 
-// GeminiGenerator implements Generator against the Google Gemini API
-// (the same surface that hosts the gemma-4-* models).
+// GeminiGenerator implements Generator against the Google Gemini API.
 //
 // Encapsulates the SDK client, the rate-limit retry policy, and the
 // translations from neutral types to genai-native types.

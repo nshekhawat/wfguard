@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/inventory"
-	"github.com/nshekhawat/wfguard/internal/posture"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/inventory"
+	"github.com/nshekhawat/wfguard/v2/internal/posture"
 )
 
 func sample() *Result {
@@ -145,5 +145,18 @@ func TestMarkdownTerminalHTML(t *testing.T) {
 	h := html.String()
 	if !strings.Contains(h, "Checks out &lt;PR&gt; code") || !strings.Contains(h, "Settings posture") || !strings.Contains(h, "actions/checkout@v4") {
 		t.Errorf("html missing content or not escaped")
+	}
+}
+
+func TestGitHubAnnotations(t *testing.T) {
+	r := sample()
+	r.Visible[0].Message = "line1\nhas 100% risk"
+	var b bytes.Buffer
+	if err := WriteGitHub(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	want := "::error file=.github/workflows/a.yml,line=12,col=9,title=untrusted-checkout (critical)%3A t::line1%0Ahas 100%25 risk%0AFix: do y\n"
+	if b.String() != want {
+		t.Errorf("got  %q\nwant %q", b.String(), want)
 	}
 }

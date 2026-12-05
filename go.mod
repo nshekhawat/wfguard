@@ -1,4 +1,4 @@
-module github.com/nshekhawat/wfguard
+module github.com/nshekhawat/wfguard/v2
 
 go 1.27.3
 

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/internal/resolver"
+	"github.com/nshekhawat/wfguard/v2/internal/resolver"
 )
 
 func TestParseUses(t *testing.T) {

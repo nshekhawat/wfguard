@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nshekhawat/wfguard/internal/harden"
+	"github.com/nshekhawat/wfguard/v2/internal/harden"
 )
 
 func TestUnifiedPatch_BasicHunk(t *testing.T) {

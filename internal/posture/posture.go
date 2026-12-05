@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/go-github/v66/github"
 
-	"github.com/nshekhawat/wfguard/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
 )
 
 // Status of a posture check.
@@ -169,7 +169,7 @@ func (c *Checker) Repo(ctx context.Context, owner, repo, defaultBranch string, h
 		lk.Status, lk.Detail = Pass, ".github/workflows/actions.lock present."
 	} else {
 		lk.Status, lk.Detail = Fail, "No workflow lockfile."
-		lk.Fix = "Run `gh actions-lock`, commit the lockfile, and enable the \"Require lockfile\" policy."
+		lk.Fix = "Run `gh actions-lock` (extension github/gh-actions-lock), commit the lockfile, and verify it in CI with `gh actions-lock --verify`."
 	}
 	out = append(out, lk)
 	return out

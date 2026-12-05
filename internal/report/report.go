@@ -9,10 +9,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nshekhawat/wfguard/internal/findings"
-	"github.com/nshekhawat/wfguard/internal/inventory"
-	"github.com/nshekhawat/wfguard/internal/posture"
-	"github.com/nshekhawat/wfguard/internal/rules"
+	"github.com/nshekhawat/wfguard/v2/internal/findings"
+	"github.com/nshekhawat/wfguard/v2/internal/inventory"
+	"github.com/nshekhawat/wfguard/v2/internal/posture"
+	"github.com/nshekhawat/wfguard/v2/internal/rules"
 )
 
 // Tool metadata baked into machine-readable outputs.
@@ -73,14 +73,14 @@ func Counts(fs []findings.Finding) map[findings.Severity]int {
 }
 
 // Formats lists supported output formats.
-var Formats = []string{"terminal", "markdown", "json", "sarif", "html"}
+var Formats = []string{"terminal", "markdown", "json", "sarif", "html", "github"}
 
 // Extension returns the file extension for a format.
 func Extension(format string) string {
 	switch format {
 	case "markdown":
 		return ".md"
-	case "terminal":
+	case "terminal", "github":
 		return ".txt"
 	}
 	return "." + format
@@ -99,8 +99,51 @@ func Write(w io.Writer, format string, r *Result, color bool) error {
 		return WriteSARIF(w, r)
 	case "html":
 		return WriteHTML(w, r)
+	case "github":
+		return WriteGitHub(w, r)
 	}
 	return fmt.Errorf("unknown format %q (want %s)", format, strings.Join(Formats, "|"))
+}
+
+// ---- GitHub Actions annotations ---------------------------------------------
+
+// WriteGitHub emits one workflow command per visible finding, so findings
+// appear as annotations on the pull request diff when wfguard runs in a
+// workflow: critical/high as errors, medium as warnings, the rest as notices.
+func WriteGitHub(w io.Writer, r *Result) error {
+	for _, f := range r.Visible {
+		level := "notice"
+		switch f.Severity {
+		case findings.Critical, findings.High:
+			level = "error"
+		case findings.Medium:
+			level = "warning"
+		}
+		props := []string{"file=" + ghProp(f.File)}
+		if f.Line > 0 {
+			props = append(props, fmt.Sprintf("line=%d", f.Line))
+		}
+		if f.Column > 0 {
+			props = append(props, fmt.Sprintf("col=%d", f.Column))
+		}
+		props = append(props, "title="+ghProp(fmt.Sprintf("%s (%s): %s", f.RuleID, f.Severity, f.Title)))
+		msg := f.Message
+		if f.Fix != "" {
+			msg += "\nFix: " + f.Fix
+		}
+		if _, err := fmt.Fprintf(w, "::%s %s::%s\n", level, strings.Join(props, ","), ghData(msg)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ghData(s string) string {
+	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
+}
+
+func ghProp(s string) string {
+	return strings.NewReplacer(":", "%3A", ",", "%2C").Replace(ghData(s))
 }
 
 // ---- JSON ---------------------------------------------------------------------

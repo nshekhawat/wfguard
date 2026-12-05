@@ -4,7 +4,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nshekhawat/wfguard/internal/inventory"
+	"github.com/nshekhawat/wfguard/v2/internal/inventory"
 )
 
 func TestLoad(t *testing.T) {

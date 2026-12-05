@@ -1,4 +1,4 @@
-# Synthetic example of the "pwn-request" pattern.
+# Synthetic example of the "pwn request" pattern (untrusted-checkout).
 #
 # Detection: triggered by pull_request_target (so secrets are in scope) AND
 # checks out the PR HEAD ref (which contains attacker-controlled code).
@@ -6,9 +6,9 @@
 # repo's secrets.
 #
 # Expected wfguard findings:
-#   - severity: critical, kind: pwn-request    (rules pass)
-#   - severity: medium,   kind: unpinned-action (rules pass)
-#   - severity: medium,   kind: broad-permissions (rules pass, missing block)
+#   - severity: critical, kind: untrusted-checkout
+#   - severity: medium,   kind: unpinned-action
+#   - severity: medium,   kind: excessive-permissions (missing block)
 #
 # The agent should additionally identify the secrets-in-scope risk and
 # explain the exploit chain.

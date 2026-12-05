@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nshekhawat/wfguard/internal/report"
-	"github.com/nshekhawat/wfguard/internal/rules"
+	"github.com/nshekhawat/wfguard/v2/internal/report"
+	"github.com/nshekhawat/wfguard/v2/internal/rules"
 )
 
 func newRulesCmd() *cobra.Command {

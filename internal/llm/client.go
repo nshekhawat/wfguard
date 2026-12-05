@@ -11,11 +11,7 @@ import (
 	"google.golang.org/genai"
 )
 
-// DefaultModel is the canonical Gemini model id used by wfguard. Override
-// at runtime with WFGUARD_MODEL or --model.
-const DefaultModel = "gemma-4-31b-it"
-
-// NewClient creates a Gemini-API-backed genai client. Used by the smoke
+// NewClient creates a Gemini-API-backed genai client. Used by llm-check
 // command to verify connectivity directly; the agent loop goes through
 // NewGenerator instead.
 //
