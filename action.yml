@@ -1,4 +1,4 @@
-name: wfguard
+name: wfguard security scan
 description: Find exploitable GitHub Actions workflow risks (injection, pwn requests, poisoned caches, unpinned and compromised actions)
 author: nshekhawat
 branding:
