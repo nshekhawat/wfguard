@@ -62,7 +62,7 @@ a{color:var(--low)}
 <h2>Actions inventory</h2>
 <p class="muted">{{.Repositories}} repositories · {{.Workflows}} workflows · {{.LocalActions}} local actions · {{len .Actions}} distinct remote references · {{pct .PinnedRatio}}% of references pinned</p>
 <table><tr><th>Reference</th><th>Kind</th><th>Pinned</th><th>Uses</th><th>Files</th></tr>
-{{range .Actions}}<tr><td><code>{{.Action}}@{{.Ref}}</code></td><td>{{.Kind}}</td><td class="{{if .Pinned}}pass{{else}}fail{{end}}">{{if .Pinned}}yes{{else}}no{{end}}</td><td>{{.Count}}</td><td class="muted">{{range $i, $f := first 3 .Files}}{{if $i}}, {{end}}{{$f}}{{end}}{{if gt (len .Files) 3}} …{{end}}</td></tr>
+{{range .Actions}}<tr><td><code>{{.Action}}@{{.Ref}}</code></td><td>{{.Kind}}</td><td class="{{if .Pinned}}pass{{else}}fail{{end}}">{{if .Locked}}lockfile{{else if .Pinned}}yes{{else}}no{{end}}</td><td>{{.Count}}</td><td class="muted">{{range $i, $f := first 3 .Files}}{{if $i}}, {{end}}{{$f}}{{end}}{{if gt (len .Files) 3}} …{{end}}</td></tr>
 {{end}}</table>
 <h2>Secrets referenced</h2>
 <table><tr><th>Secret</th><th>References</th></tr>{{range .Secrets}}<tr><td><code>{{.Name}}</code></td><td>{{.Count}}</td></tr>{{end}}</table>

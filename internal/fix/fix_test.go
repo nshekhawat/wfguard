@@ -127,6 +127,17 @@ func TestFixPinningNeedsResolver(t *testing.T) {
 	}
 }
 
+func TestFixPinningDefersToLockfile(t *testing.T) {
+	wf, _ := workflow.Parse(".github/workflows/w.yml", []byte("on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@v1\n"), workflow.KindWorkflow)
+	lock, _ := workflow.ParseLockfile([]byte("workflows: {}\ndependencies: {}\n"))
+	repo := &workflow.Repo{Workflows: []*workflow.Workflow{wf}, Files: map[string]bool{workflow.LockfilePath: true}, Lockfile: lock}
+	fs := engine.Run(context.Background(), repo, "", engine.Options{Only: []string{"unpinned-action"}})
+	res := fix.Apply(context.Background(), repo, fs, fix.Options{Resolver: fakeResolver{}})
+	if len(res.After) != 0 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "gh actions-lock") {
+		t.Fatalf("expected a gh actions-lock skip: %+v", res)
+	}
+}
+
 const fixHead = "on: issues\npermissions: {}\n"
 
 func TestFixShellAndStringAwareness(t *testing.T) {

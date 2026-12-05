@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 
 	"github.com/nshekhawat/wfguard/v2/internal/ingest"
+	"github.com/nshekhawat/wfguard/v2/internal/workflow"
 )
 
 // RemoteRepo is a repository fetched over the API.
@@ -123,7 +124,8 @@ func (c *Client) FetchRepo(ctx context.Context, fullName, ref string) (*RemoteRe
 		}
 		dir, base := path.Split(e.Path)
 		wanted := (dir == ".github/workflows/" && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml"))) ||
-			((base == "action.yml" || base == "action.yaml") && !skipped(e.Path))
+			((base == "action.yml" || base == "action.yaml") && !skipped(e.Path)) ||
+			e.Path == workflow.LockfilePath // content needed, not just presence
 		if notable[e.Path] {
 			mfs[e.Path] = &fstest.MapFile{} // presence is enough
 			if !wanted {

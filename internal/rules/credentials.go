@@ -208,7 +208,7 @@ func (r SecretsExposure) Check(c *Context) []findings.Finding {
 		if !st.IsUses() || workflow.ActionRepo(st.Uses) == "" {
 			return
 		}
-		if workflow.IsSHA(workflow.UsesRef(st.Uses)) || c.trusted(st.Uses) {
+		if workflow.IsSHA(workflow.UsesRef(st.Uses)) || c.trusted(st.Uses) || c.Repo.Lockfile.Locked(wf.Path, st.Uses) {
 			return
 		}
 		var names []string

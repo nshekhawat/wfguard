@@ -91,7 +91,7 @@ func Apply(ctx context.Context, repo *workflow.Repo, fs []findings.Finding, opts
 			j, st := locate(wf, f)
 			switch f.RuleID {
 			case "unpinned-action", "secrets-exposure":
-				c, err := pin(ctx, e, wf, j, st, f, opts.Resolver, pinned)
+				c, err := pin(ctx, e, wf, j, st, f, opts.Resolver, repo.Lockfile, pinned)
 				if err != nil {
 					res.Skipped = append(res.Skipped, Skip{f.RuleID, path, f.Line, err.Error()})
 					continue
@@ -266,7 +266,7 @@ func stepEnd(wf *workflow.Workflow, st *workflow.Step) int {
 
 // ---- pinning ---------------------------------------------------------------
 
-func pin(ctx context.Context, e *editor, wf *workflow.Workflow, j *workflow.Job, st *workflow.Step, f findings.Finding, r RefResolver, done map[int]bool) (*Change, error) {
+func pin(ctx context.Context, e *editor, wf *workflow.Workflow, j *workflow.Job, st *workflow.Step, f findings.Finding, r RefResolver, lock *workflow.Lockfile, done map[int]bool) (*Change, error) {
 	uses, p := "", workflow.Pos{}
 	switch {
 	case st != nil && st.IsUses():
@@ -279,12 +279,17 @@ func pin(ctx context.Context, e *editor, wf *workflow.Workflow, j *workflow.Job,
 	if done[p.Line] {
 		return nil, nil
 	}
-	if r == nil {
-		return nil, fmt.Errorf("pinning needs online mode (set GITHUB_TOKEN or pass --online)")
-	}
 	ref := workflow.UsesRef(uses)
 	if workflow.IsSHA(ref) {
 		return nil, nil
+	}
+	if st != nil && lock != nil {
+		// gh actions-lock keeps tags in workflows and commits in the
+		// lockfile; writing a bare SHA here would work against it.
+		return nil, fmt.Errorf("the repository uses a workflow lockfile; run `gh actions-lock` to lock %s", uses)
+	}
+	if r == nil {
+		return nil, fmt.Errorf("pinning needs online mode (set GITHUB_TOKEN or pass --online)")
 	}
 	name := uses[:strings.LastIndex(uses, "@")]
 	sha, version, err := r.ResolveRef(ctx, workflow.ActionRepo(uses), ref)

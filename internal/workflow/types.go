@@ -329,6 +329,8 @@ type Repo struct {
 	// Files lists other notable repo-relative paths that exist (lockfile,
 	// dependabot config, CODEOWNERS).
 	Files map[string]bool
+	// Lockfile is the parsed workflow lockfile, nil when absent or invalid.
+	Lockfile *Lockfile
 }
 
 // All returns workflows followed by actions.

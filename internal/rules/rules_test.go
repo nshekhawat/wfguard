@@ -20,6 +20,11 @@ func repo(t *testing.T, files map[string]string) *workflow.Repo {
 	for p, src := range files {
 		if strings.HasSuffix(p, "actions.lock") {
 			r.Files[p] = true
+			lf, err := workflow.ParseLockfile([]byte(src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Lockfile = lf
 			continue
 		}
 		kind := workflow.KindWorkflow
@@ -50,6 +55,19 @@ func run(t *testing.T, id string, files map[string]string, online rules.Online) 
 }
 
 const wf = ".github/workflows/w.yml"
+
+// lockSrc locks rando/thing@v1.2.0 for w.yml, in gh actions-lock's format.
+const lockSrc = `version: 'v0.0.3'
+workflows:
+    '.github/workflows/w.yml':
+        - 'rando/thing@v1.2.0'
+dependencies:
+    'rando/thing@v1.2.0':
+        ref: 'v1.2.0'
+        commit: 'sha1-0123456789abcdef0123456789abcdef01234567'
+        owner_id: 1
+        repo_id: 2
+`
 
 type tc struct {
 	name  string
@@ -566,7 +584,10 @@ func TestSupplyChainOffline(t *testing.T) {
 		{name: "trusted tag low", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n"}, want: 1, sev: findings.Low},
 		{name: "untrusted branch high", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@main\n"}, want: 1, sev: findings.High},
 		{name: "reusable workflow", files: map[string]string{wf: "on: push\njobs:\n  a:\n    uses: rando/wf/.github/workflows/x.yml@v2\n"}, want: 1, msg: "lockfile"},
-		{name: "lockfile lowers step severity", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@v1\n", ".github/workflows/actions.lock": ""}, want: 1, sev: findings.Low},
+		{name: "locked step is pinned", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing/sub@v1.2.0\n", ".github/workflows/actions.lock": lockSrc}, want: 0},
+		{name: "ref not in lockfile", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@v1.3.0\n", ".github/workflows/actions.lock": lockSrc}, want: 1, sev: findings.Medium, msg: "does not lock"},
+		{name: "workflow not onboarded", files: map[string]string{".github/workflows/other.yml": "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@v1.2.0\n", ".github/workflows/actions.lock": lockSrc}, want: 1, msg: "does not lock"},
+		{name: "lockfile does not cover reusable workflows", files: map[string]string{wf: "on: push\njobs:\n  a:\n    uses: rando/thing/.github/workflows/x.yml@v1.2.0\n", ".github/workflows/actions.lock": lockSrc}, want: 1, msg: "Reusable workflows"},
 		{name: "sha and local ok", files: map[string]string{wf: "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@0123456789abcdef0123456789abcdef01234567\n      - uses: ./local\n      - uses: $/.github/actions/x\n"}, want: 0},
 	})
 	check(t, "compromised-action", []tc{
@@ -755,5 +776,18 @@ func TestFingerprintStableAcrossStepInsertion(t *testing.T) {
 	// Two identical steps are still two findings.
 	if two := fp(head + vuln + vuln); len(two) != 2 || two[0] == two[1] {
 		t.Fatalf("identical steps must stay distinct: %v", two)
+	}
+}
+
+func TestLockfileCountsAsPinned(t *testing.T) {
+	src := "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: rando/thing@v1.2.0\n        with:\n          token: ${{ secrets.NPM_TOKEN }}\n"
+	if got := run(t, "secrets-exposure", map[string]string{wf: src, ".github/workflows/actions.lock": lockSrc}, nil); len(got) != 0 {
+		t.Errorf("locked action should not be secrets-exposure: %+v", got)
+	}
+	if got := run(t, "secrets-exposure", map[string]string{wf: src}, nil); len(got) != 1 {
+		t.Errorf("unlocked tag with a secret should be reported: %+v", got)
+	}
+	if got := run(t, "missing-lockfile", map[string]string{wf: src, ".github/workflows/actions.lock": lockSrc}, nil); len(got) != 0 {
+		t.Errorf("missing-lockfile with a lockfile: %+v", got)
 	}
 }

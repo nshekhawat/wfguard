@@ -50,10 +50,11 @@ func (UnpinnedAction) Meta() Meta {
 		Description: "Tags and branches are mutable: anyone who compromises the action's repository can repoint them and every consumer runs " +
 			"the new code on its next run. Tag poisoning was the single most common GitHub Actions attack in 2025–2026. Actions from trusted " +
 			"publishers (built-in list plus `trusted-orgs`) are reported at `low`; branch refs are always at least `medium`. " +
-			"If a workflow lockfile (`.github/workflows/actions.lock`) is present, step actions are resolved through it and severity drops one " +
-			"level — reusable workflows are not covered by the lockfile.",
+			"A step action locked in the workflow lockfile (`.github/workflows/actions.lock`, written by `gh actions-lock`) counts as pinned: " +
+			"the lockfile records its commit and repository ID. Reusable workflows are not covered by the caller's lockfile.",
 		Remediation: "Pin to a full 40-character SHA with a version comment (`uses: owner/repo@<sha> # v1.2.3`); `wfguard fix --online` does this. " +
-			"Enable the organization policy that requires SHA pinning, and let Dependabot/Renovate update pins with a cooldown.",
+			"In a repository with a workflow lockfile, run `gh actions-lock` instead. Enable the organization policy that requires SHA pinning " +
+			"(or \"Require lockfile\"), and let Dependabot update pins with a cooldown.",
 		References: []string{"https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions"},
 		CWE:        []string{"CWE-829", "CWE-494"}, Scorecard: "Pinned-Dependencies", AutoFix: true,
 	}
@@ -65,7 +66,7 @@ var slsaTagRe = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 func (r UnpinnedAction) Check(c *Context) []findings.Finding {
 	m := r.Meta()
-	lock := c.Repo.Files[".github/workflows/actions.lock"]
+	lock := c.Repo.Lockfile
 	var out []findings.Finding
 	for _, a := range remoteRefs(c.Repo) {
 		ref := workflow.UsesRef(a.uses)
@@ -80,6 +81,9 @@ func (r UnpinnedAction) Check(c *Context) []findings.Finding {
 		// must be called by release tag; pinning them to a SHA breaks them.
 		if a.step == nil && repo == "slsa-framework/slsa-github-generator" && slsaTagRe.MatchString(ref) {
 			continue
+		}
+		if a.step != nil && lock.Locked(a.wf.Path, a.uses) {
+			continue // pinned through the workflow lockfile
 		}
 		f := c.New(m, a.wf, a.job, a.step, a.pos)
 		trusted := c.trusted(a.uses)
@@ -97,15 +101,15 @@ func (r UnpinnedAction) Check(c *Context) []findings.Finding {
 		default:
 			f.Message = fmt.Sprintf("`%s` is pinned to mutable tag `%s` from a publisher outside the trusted list.", repo, ref)
 		}
-		if lock && a.step != nil {
-			f.Severity = f.Severity.Lower()
-			f.Message += " A workflow lockfile is present; ensure the \"Require lockfile\" policy is enforced."
-		}
-		if a.step == nil {
-			f.Message += " Reusable workflows are not covered by workflow lockfiles."
-		}
 		f.Evidence = "uses: " + a.uses
 		f.Fix = fmt.Sprintf("Pin to a commit SHA: `uses: %s@<40-char-sha> # %s`.", workflow.ActionName(a.uses), ref)
+		switch {
+		case a.step == nil:
+			f.Message += " Reusable workflows are not covered by workflow lockfiles."
+		case lock != nil:
+			f.Message += " The workflow lockfile does not lock this reference."
+			f.Fix = "Run `gh actions-lock` to add it to `.github/workflows/actions.lock`."
+		}
 		out = append(out, f)
 	}
 	return out
@@ -517,7 +521,7 @@ func (MissingLockfile) Meta() Meta {
 }
 
 func (r MissingLockfile) Check(c *Context) []findings.Finding {
-	if c.Repo.Files[".github/workflows/actions.lock"] || len(c.Repo.Workflows) == 0 {
+	if c.Repo.Files[workflow.LockfilePath] || len(c.Repo.Workflows) == 0 {
 		return nil
 	}
 	refs := remoteRefs(c.Repo)

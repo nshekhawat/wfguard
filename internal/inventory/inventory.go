@@ -14,8 +14,9 @@ import (
 type ActionUse struct {
 	Action string   `json:"action"` // owner/repo[/path]
 	Ref    string   `json:"ref"`
-	Kind   string   `json:"kind"` // action | reusable-workflow | docker
-	Pinned bool     `json:"pinned"`
+	Kind   string   `json:"kind"`             // action | reusable-workflow | docker
+	Pinned bool     `json:"pinned"`           // SHA/digest, or locked
+	Locked bool     `json:"locked,omitempty"` // pinned via the workflow lockfile
 	Count  int      `json:"count"`
 	Repos  []string `json:"repos,omitempty"`
 	Files  []string `json:"files"`
@@ -75,7 +76,7 @@ func (b *Builder) Add(r *workflow.Repo, repoName string) {
 				bump(b.runners, l, repoName)
 			}
 			if j.IsCall() && !workflow.IsLocalUses(j.Uses) {
-				b.use(j.Uses, "reusable-workflow", wf.Path, repoName)
+				b.use(j.Uses, "reusable-workflow", wf.Path, repoName, r.Lockfile)
 			}
 			for _, kv := range append(append(workflow.Map{}, j.Env.Entries...), j.With...) {
 				b.secretsIn(kv.Value, repoName)
@@ -84,14 +85,14 @@ func (b *Builder) Add(r *workflow.Repo, repoName string) {
 				b.secretsIn(kv.Value, repoName)
 			}
 			if j.ContainerImage != "" {
-				b.use("docker://"+j.ContainerImage, "docker", wf.Path, repoName)
+				b.use("docker://"+j.ContainerImage, "docker", wf.Path, repoName, r.Lockfile)
 			}
 			for _, st := range j.Steps {
 				switch {
 				case strings.HasPrefix(st.Uses, "docker://"):
-					b.use(st.Uses, "docker", wf.Path, repoName)
+					b.use(st.Uses, "docker", wf.Path, repoName, r.Lockfile)
 				case st.IsUses() && !workflow.IsLocalUses(st.Uses):
-					b.use(st.Uses, "action", wf.Path, repoName)
+					b.use(st.Uses, "action", wf.Path, repoName, r.Lockfile)
 				}
 				b.secretsIn(st.Run, repoName)
 				for _, kv := range append(append(workflow.Map{}, st.With...), st.Env.Entries...) {
@@ -102,7 +103,7 @@ func (b *Builder) Add(r *workflow.Repo, repoName string) {
 	}
 }
 
-func (b *Builder) use(uses, kind, file, repo string) {
+func (b *Builder) use(uses, kind, file, repo string, lock *workflow.Lockfile) {
 	name, ref := uses, ""
 	if kind == "docker" {
 		img := strings.TrimPrefix(uses, "docker://")
@@ -121,6 +122,16 @@ func (b *Builder) use(uses, kind, file, repo string) {
 		pinned := workflow.IsSHA(ref) || strings.HasPrefix(ref, "sha256:")
 		u = &ActionUse{Action: name, Ref: ref, Kind: kind, Pinned: pinned}
 		b.actions[key] = u
+	}
+	// The lockfile is per workflow, so one unlocked use marks the whole
+	// entry unpinned; Locked records that at least one use is locked.
+	if kind == "action" && !workflow.IsSHA(ref) {
+		locked := lock.Locked(file, uses)
+		if u.Count == 0 {
+			u.Pinned, u.Locked = locked, locked
+		} else if !locked {
+			u.Pinned = false
+		}
 	}
 	u.Count++
 	u.Files = addUniq(u.Files, file)

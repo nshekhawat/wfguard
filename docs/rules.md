@@ -512,11 +512,11 @@ A third-party action or reusable workflow is referenced by a tag or branch.
 
 #### Why it matters
 
-Tags and branches are mutable: anyone who compromises the action's repository can repoint them and every consumer runs the new code on its next run. Tag poisoning was the single most common GitHub Actions attack in 2025–2026. Actions from trusted publishers (built-in list plus `trusted-orgs`) are reported at `low`; branch refs are always at least `medium`. If a workflow lockfile (`.github/workflows/actions.lock`) is present, step actions are resolved through it and severity drops one level — reusable workflows are not covered by the lockfile.
+Tags and branches are mutable: anyone who compromises the action's repository can repoint them and every consumer runs the new code on its next run. Tag poisoning was the single most common GitHub Actions attack in 2025–2026. Actions from trusted publishers (built-in list plus `trusted-orgs`) are reported at `low`; branch refs are always at least `medium`. A step action locked in the workflow lockfile (`.github/workflows/actions.lock`, written by `gh actions-lock`) counts as pinned: the lockfile records its commit and repository ID. Reusable workflows are not covered by the caller's lockfile.
 
 #### Remediation
 
-Pin to a full 40-character SHA with a version comment (`uses: owner/repo@<sha> # v1.2.3`); `wfguard fix --online` does this. Enable the organization policy that requires SHA pinning, and let Dependabot/Renovate update pins with a cooldown.
+Pin to a full 40-character SHA with a version comment (`uses: owner/repo@<sha> # v1.2.3`); `wfguard fix --online` does this. In a repository with a workflow lockfile, run `gh actions-lock` instead. Enable the organization policy that requires SHA pinning (or "Require lockfile"), and let Dependabot update pins with a cooldown.
 
 CWE: CWE-829, CWE-494 · OpenSSF Scorecard: Pinned-Dependencies · fixable with `wfguard fix`
 

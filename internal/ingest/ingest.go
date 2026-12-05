@@ -116,6 +116,15 @@ func Load(fsys fs.FS, name string) (*workflow.Repo, []error) {
 			repo.Files[f] = true
 		}
 	}
+	if repo.Files[workflow.LockfilePath] {
+		b, err := fs.ReadFile(fsys, workflow.LockfilePath)
+		if err == nil {
+			repo.Lockfile, err = workflow.ParseLockfile(b)
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
 
 	sort.Slice(repo.Workflows, func(i, j int) bool { return repo.Workflows[i].Path < repo.Workflows[j].Path })
 	sort.Slice(repo.Actions, func(i, j int) bool { return repo.Actions[i].Path < repo.Actions[j].Path })

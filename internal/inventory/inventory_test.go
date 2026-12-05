@@ -66,3 +66,31 @@ jobs:
 		t.Errorf("runners=%v triggers=%v", inv.Runners, inv.Triggers)
 	}
 }
+
+func TestInventoryLockfile(t *testing.T) {
+	src := "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v7.0.1\n      - uses: org/tool@v1\n"
+	a, _ := workflow.Parse(".github/workflows/a.yml", []byte(src), workflow.KindWorkflow)
+	b, _ := workflow.Parse(".github/workflows/b.yml", []byte(src), workflow.KindWorkflow)
+	lock, err := workflow.ParseLockfile([]byte("workflows:\n  .github/workflows/a.yml: ['actions/checkout@v7.0.1']\n  .github/workflows/b.yml: ['actions/checkout@v7.0.1']\ndependencies:\n  actions/checkout@v7.0.1: {ref: v7.0.1, commit: sha1-x}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bld := NewBuilder()
+	bld.Add(&workflow.Repo{Workflows: []*workflow.Workflow{a, b}, Lockfile: lock}, "")
+	inv := bld.Build()
+	for _, u := range inv.Actions {
+		switch u.Action {
+		case "actions/checkout":
+			if !u.Pinned || !u.Locked || u.Count != 2 {
+				t.Errorf("checkout should be pinned via lockfile: %+v", u)
+			}
+		case "org/tool":
+			if u.Pinned || u.Locked {
+				t.Errorf("org/tool is not locked: %+v", u)
+			}
+		}
+	}
+	if inv.PinnedRatio != 0.5 {
+		t.Errorf("pinned ratio = %v, want 0.5", inv.PinnedRatio)
+	}
+}

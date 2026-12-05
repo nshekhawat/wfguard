@@ -2,8 +2,3 @@
 min-severity: low
 min-confidence: medium
 fail-on: medium
-
-ignore:
-  - rule: missing-lockfile
-    reason: "adopting gh actions-lock is tracked separately; all actions are SHA-pinned meanwhile"
-    until: 2027-03-31

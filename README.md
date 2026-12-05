@@ -102,6 +102,7 @@ To handle an alert:
    gh actions-lock                 # writes .github/workflows/actions.lock; review the diff
    gh actions-lock --verify        # add this to CI to keep the lockfile in sync
    ```
+   gh actions-lock replaces SHA pins in the workflows with exact version tags and moves the commits into the lockfile. wfguard treats those locked tags as pinned. This repository's own CI runs `gh actions-lock --verify` as an example.
 2. **Accept it in policy.** Add an `ignore` entry with a reason and an `until` date to `.wfguard.yml` (see [Policy and suppressions](#policy-and-suppressions)). The decision is then reviewed in a pull request, it expires on schedule, and the alert closes on the next scan.
 3. **Dismiss it in GitHub.** Use "won't fix" or "false positive" on the alert page. This decision lives only in GitHub, so local and CLI runs keep reporting the finding.
 
@@ -133,6 +134,8 @@ The current release has 27 rules. See [docs/rules.md](docs/rules.md) for the ful
 
 ¹ These are online rules and need GitHub API access.
 
+**Workflow lockfiles.** If the repository has a `.github/workflows/actions.lock` (written by `gh actions-lock`), wfguard reads it. A step action that the lockfile locks for that workflow counts as pinned, even when the workflow refers to it by tag, because the lockfile records the commit and the repository ID. A reference the lockfile does not cover is reported with advice to run `gh actions-lock`. Reusable workflows (`jobs.<id>.uses`) are not covered by the caller's lockfile, so they are still judged by their `uses:` ref.
+
 `compromised-action` uses a curated list of real incidents that ships inside the binary (for example tj-actions/changed-files, reviewdog, trivy-action and kics-github-action). You can extend it with your own threat intelligence using `--compromised-db`.
 
 ## Fixing
@@ -141,7 +144,7 @@ The current release has 27 rules. See [docs/rules.md](docs/rules.md) for the ful
 
 | Finding | Fix |
 |---|---|
-| `unpinned-action`, `secrets-exposure` | Pin to the commit SHA and keep the version as a comment: `@<sha> # v4.2.1` (needs API access) |
+| `unpinned-action`, `secrets-exposure` | Pin to the commit SHA and keep the version as a comment: `@<sha> # v4.2.1` (needs API access). In a repository with a workflow lockfile, step actions are left for `gh actions-lock` instead |
 | `artipacked` | Add `persist-credentials: false` to `actions/checkout` |
 | `expression-injection`, `input-injection` | Move each `${{ … }}` into `env:` and reference it as `"${VAR}"` in bash/sh, `process.env.VAR` in github-script, or `${env:VAR}` in PowerShell |
 
