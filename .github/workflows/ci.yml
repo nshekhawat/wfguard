@@ -94,14 +94,14 @@ jobs:
       - name: action without SARIF
         uses: ./
         with:
-          version: v2.1.0
+          version: v2.1.1
           min-severity: low
           fail-on: medium
       - name: action with SARIF
         id: sarif
         uses: ./
         with:
-          version: v2.1.0
+          version: v2.1.1
           sarif: wfguard results.sarif
       - name: SARIF written where the output says
         shell: bash
