@@ -71,7 +71,7 @@ jobs:
         run: ./bin/wfguard scan . --min-severity low --fail-on medium --format github,sarif -o wfguard.sarif
       - name: upload SARIF
         if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: github/codeql-action/upload-sarif@v4.39.5
+        uses: github/codeql-action/upload-sarif@v4.39.6
         with:
           sarif_file: wfguard.sarif
           category: wfguard
