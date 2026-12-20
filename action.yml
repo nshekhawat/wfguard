@@ -80,7 +80,15 @@ runs:
         gh attestation verify "$archive" --repo nshekhawat/wfguard \
           --signer-workflow nshekhawat/wfguard/.github/workflows/release.yml \
           --source-ref "refs/tags/$version"
-        if [[ "$ext" == zip ]]; then unzip -oq "$archive"; else tar -xzf "$archive"; fi
+        if [[ "$ext" != zip ]]; then
+          tar -xzf "$archive"
+        elif command -v unzip >/dev/null; then
+          unzip -oq "$archive"
+        else
+          # windows-latest no longer ships unzip in Git Bash, and Git's GNU tar
+          # cannot read zip; the Windows system tar (bsdtar) can.
+          "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$archive"
+        fi
         echo "$dir" >> "$GITHUB_PATH"
 
     - name: scan

@@ -1,6 +1,6 @@
 module github.com/nshekhawat/wfguard/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/google/go-github/v93 v93.0.0
@@ -34,7 +34,7 @@ require (
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/api v0.317.0 // indirect
